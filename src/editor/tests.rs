@@ -535,6 +535,47 @@ async fn ctrl_s_saves_rendered_mode_edit_to_existing_file(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn graph_takes_the_focus_from_the_document_and_gives_it_back(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let (editor, cx) =
+        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, "alpha".to_string(), None));
+    cx.simulate_input("!");
+    redraw(cx);
+    let typed = editor.read_with(cx, |editor, cx| editor.document.markdown_text(cx));
+    assert_ne!(typed, "alpha", "the document had the focus");
+
+    cx.dispatch_action(crate::components::ShowGraph);
+    redraw(cx);
+    assert!(editor.read_with(cx, |editor, _cx| editor.graph.is_some()));
+    let graph_focus = editor.read_with(cx, |editor, _cx| {
+        editor.graph.as_ref().map(|graph| graph.focus.clone())
+    });
+    assert_eq!(
+        cx.update(|window, cx| window.focused(cx)),
+        graph_focus,
+        "the graph, not a block (with its blinking caret), has the focus"
+    );
+    cx.simulate_input("x");
+    redraw(cx);
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.document.markdown_text(cx)),
+        typed,
+        "typing does not edit the document behind the graph"
+    );
+
+    cx.simulate_keystrokes("escape");
+    redraw(cx);
+    assert!(editor.read_with(cx, |editor, _cx| editor.graph.is_none()));
+    cx.simulate_input("y");
+    redraw(cx);
+    let after = editor.read_with(cx, |editor, cx| editor.document.markdown_text(cx));
+    assert!(
+        after.contains('y'),
+        "the block has the focus again: {after:?}"
+    );
+}
+
+#[gpui::test]
 async fn window_save_action_saves_current_editor_without_global_menu_route(
     cx: &mut TestAppContext,
 ) {
