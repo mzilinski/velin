@@ -1,9 +1,28 @@
 # Velotype – Handoff (Stand 2026-11-26)
 
-Ziel: Velotype (Rust/GPUI-Markdown-Editor) an Typora heranführen, seit dem 27.10. auch Obsidian-Funktionen
-(Links, Tags, Tagesnotizen, Vorlagen, Abfragen, Graph). Gearbeitet wird im Fork
-`origin = github.com/mzilinski/velotype`. `upstream = manyougz/velotype` bleibt unberührt,
-PRs dorthin nur auf ausdrücklichen Wunsch.
+## Ziel (festgelegt 2026-11-26)
+
+**Velotype ist ein schneller, nativer Markdown-Editor für Leute, die in gewöhnlichen Markdown-Dateien schreiben und denken wollen: beim
+Schreiben wie Typora, beim Verknüpfen und Auswerten von Notizen wie Obsidian, ohne Konto, Datenbank oder Browser-Unterbau.**
+
+1. Die Datei gehört dir: lesbares Markdown, Unverändertes bleibt zeichengenau (Originaltreue); ein Ordner ist der Arbeitsbereich.
+2. Schreiben ohne Vorschaufenster: formatiert beim Tippen, Markdown-Zeichen nur am Cursor, Quelltext einen Tastendruck entfernt.
+3. Notizen als Netz und Datenbank: `[[Links]]`, Backlinks, Tags, Eigenschaften, Tagesnotiz, Vorlagen, Abfragen, Graph; Obsidian-Ordner-kompatibel.
+4. Nativ und schnell: Rust/GPUI, eine Programmdatei für macOS/Windows/Linux, auch große Dokumente unter 16 ms je Bild.
+5. Raus damit: HTML, PDF, Pandoc (Word …), Typora-CSS-Themes.
+
+Nicht dazu: eigene Sync-Server/Konten, proprietäres Format oder versteckte Datenbank, Plugins mit beliebigem Web-Code.
+
+Erreicht, wenn: Öffnen/Speichern ändert ungeänderte Dateien nicht; ein Obsidian-Ordner funktioniert ohne Anpassung (Links, Backlinks,
+Abfragen); mehrere tausend Blöcke bleiben beim Tippen/Scrollen flüssig; die Demo „Velotype in sieben Minuten“ läuft auf allen drei
+Plattformen fehlerfrei durch.
+
+## Eigenständiger Fork (seit 2026-11-26)
+
+Gearbeitet wird in `origin = github.com/mzilinski/velotype`, das seit dem 26.11. ein eigenständiges Projekt ist.
+Quelle: `upstream = manyougz/velotype` (Apache-2.0). Der Remote bleibt zum Abholen (Push-URL `no_push`); sinnvolle Änderungen von dort
+werden gezielt auf einem Feature-Branch übernommen, nicht pauschal gemergt. Namensnennung bleibt (LICENSE-APACHE, „Basiert auf
+Velotype von manyougz“ im Über-Dialog). PRs nach upstream nur auf ausdrücklichen Wunsch (PR #144 läuft noch).
 
 ## Arbeitsweise
 
@@ -36,8 +55,8 @@ vorige Fassung als `~/Developer/Velotype-6f89506-backup.app` (ältere: `-40abeec
 - Mac (Stand 2026-10-28): App 0.7.8 aus e3dbd8c in `/Applications` installiert (`scripts/create_macos_app_dist.sh`, dann `ditto` nach `/Applications/Velotype.app`).
   Demo-Vault `~/Documents/Velotype-Demo` (17 Notizen, `Start.md` = Tour mit Kürzeln, `Übersicht.md` = Abfragen, `.obsidian/daily-notes.json`
   und `templates.json`). Monats-/Wochentagsnamen in Vorlagen sind englisch (Moment-Format), deshalb `{{date:DD.MM.YYYY}}`.
-- **Upstream-Issue** zu den Fork-Funktionen: https://github.com/manyougz/velotype/issues/134 (2026-10-28). Antwort abwarten; je nach
-  Antwort kleine PRs schneiden oder Fork eigenständig weiterführen (ggf. umbenennen).
+- **Upstream-Issue** zu den Fork-Funktionen: https://github.com/manyougz/velotype/issues/134 (2026-10-28), ohne Antwort; am 2026-11-26
+  entschieden: Fork eigenständig (siehe oben).
 - **2026-10-30 (Mac): Absturz behoben**, `fix/selection-word-count-panic` (8dc09ce), in `integration` gemergt (63d3390), gepusht.
   Die installierte App (e3dbd8c) stürzte ab, wenn in der Quelltext-Ansicht oder in einem Codeblock Text nach einem escapeten Zeichen (`*`, `\`)
   und vor einem Umlaut ausgewählt war und die Wortzählung lief. Details in der Tabelle „Erledigt“. App in `/Applications` aus 63d3390 neu gebaut und installiert.
