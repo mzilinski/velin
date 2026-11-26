@@ -1,4 +1,4 @@
-# Velotype – Handoff (Stand 2026-11-26)
+# Velin (ehemals Velotype-Fork) – Handoff (Stand 2026-11-26)
 
 ## Ziel (festgelegt 2026-11-26)
 
@@ -17,7 +17,16 @@ Erreicht, wenn: Öffnen/Speichern ändert ungeänderte Dateien nicht; ein Obsidi
 Abfragen); mehrere tausend Blöcke bleiben beim Tippen/Scrollen flüssig; die Demo „Velotype in sieben Minuten“ läuft auf allen drei
 Plattformen fehlerfrei durch.
 
-## Eigenständiger Fork (seit 2026-11-26)
+## Eigenständiger Fork: Velin (seit 2026-11-26)
+
+Name **Velin** (frz. *vélin*, feines Pergament; „Vel-“ erinnert an die Herkunft). Gewählt nach Websuche ohne Treffer bei Editoren/
+Notiz-Apps; eine Markenrecherche (DPMA/EUIPO, Klasse 9) steht noch aus. App-ID `eu.zilinski.Velin`, Programm `velin`, Paket `velin`.
+Einstellungen ziehen beim ersten Start aus `com.manyougz.Velotype` um, solange Velin keine `config.toml` hat (alter Ordner bleibt);
+alte Theme-IDs `velotype`/`velotype-light` werden zu `velin`/`velin-light`. Tests nutzen einen eigenen Einstellungsordner im Temp-
+Verzeichnis (vorher schrieben sie in die echte Zuletzt-geöffnet-Liste). Offen: eigenes Logo (Icon/Banner sind noch die von Velotype),
+GitHub-Repo umbenennen (`mzilinski/velotype` → `velin`, nach PR #144; danach Links in README, Updater, Über-Dialog anpassen),
+GitHub-Fork-Verbindung lösen (nach PR #144). Mac: `/Applications/Velin.app`, Velotype als `~/Developer/Velotype-df79d65-backup.app`.
+Demo jetzt `~/Documents/Velin-Showcase` („Velin in sieben Minuten“).
 
 Gearbeitet wird in `origin = github.com/mzilinski/velotype`, das seit dem 26.11. ein eigenständiges Projekt ist.
 Quelle: `upstream = manyougz/velotype` (Apache-2.0). Der Remote bleibt zum Abholen (Push-URL `no_push`); sinnvolle Änderungen von dort
