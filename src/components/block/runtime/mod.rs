@@ -2443,41 +2443,50 @@ impl Block {
         cx.notify();
     }
 
-    /// Starts a 33 ms cursor repaint loop while blink opacity is animating.
-    /// During the first 0.5 s after an epoch reset, opacity stays at 1.0 and
-    /// the timer skips unnecessary repaints.
+    /// Starts the caret blink: the caret stays on for the first
+    /// [`CURSOR_BLINK_HOLD`] after input, then toggles every
+    /// [`CURSOR_BLINK_HALF_PERIOD`]. The task sleeps until the next toggle
+    /// and repaints only then, about twice a second; a smooth fade repainted
+    /// 30 times a second and kept an idle window at 15 to 30 % CPU.
     ///
     /// The blink task is automatically cancelled when the block loses focus
     /// (the task handle is dropped in [`Block::render`]).
     pub(super) fn start_cursor_blink(&mut self, cx: &mut Context<Self>) {
         self.cursor_blink_epoch = Instant::now();
         self.cursor_blink_task = Some(cx.spawn(
-            async |this: WeakEntity<Block>, cx: &mut AsyncApp| loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(33))
-                    .await;
-                if this
-                    .update(cx, |this: &mut Block, cx: &mut Context<Block>| {
-                        if this.cursor_blink_epoch.elapsed().as_secs_f32() >= 0.5 {
+            async |this: WeakEntity<Block>, cx: &mut AsyncApp| {
+                let mut shown = true;
+                loop {
+                    let Ok(elapsed) = this.update(cx, |this: &mut Block, _cx| {
+                        this.cursor_blink_epoch.elapsed()
+                    }) else {
+                        break;
+                    };
+                    cx.background_executor()
+                        .timer(cursor_blink_until_toggle(elapsed))
+                        .await;
+                    let alive = this.update(cx, |this: &mut Block, cx: &mut Context<Block>| {
+                        let visible = cursor_blink_visible(this.cursor_blink_epoch.elapsed());
+                        if visible != shown {
+                            shown = visible;
                             cx.notify();
                         }
-                    })
-                    .is_err()
-                {
-                    break;
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
                 }
             },
         ));
     }
 
-    /// Cosine blink opacity: fully opaque for 0.5 s, then a 1 s period.
+    /// Caret opacity: fully opaque while the blink phase is on, else zero.
     pub fn cursor_opacity(&self) -> f32 {
-        let elapsed = self.cursor_blink_epoch.elapsed().as_secs_f32();
-        if elapsed < 0.5 {
-            return 1.0;
+        if cursor_blink_visible(self.cursor_blink_epoch.elapsed()) {
+            1.0
+        } else {
+            0.0
         }
-        let t = elapsed - 0.5;
-        (f32::cos(t * std::f32::consts::TAU) + 1.0) / 2.0
     }
 
     /// Returns the active selection endpoint as a display UTF-8 byte offset.
@@ -2715,3 +2724,75 @@ impl Block {
 
 #[cfg(test)]
 mod tests;
+
+/// The caret stays on this long after input before it starts blinking.
+pub(crate) const CURSOR_BLINK_HOLD: Duration = Duration::from_millis(500);
+/// Length of the caret's on and off phases once it blinks.
+pub(crate) const CURSOR_BLINK_HALF_PERIOD: Duration = Duration::from_millis(500);
+
+/// Whether the caret shows `elapsed` after the last input: on during the
+/// hold, then off and on in turns, starting with off.
+pub(crate) fn cursor_blink_visible(elapsed: Duration) -> bool {
+    let Some(blinking) = elapsed.checked_sub(CURSOR_BLINK_HOLD) else {
+        return true;
+    };
+    (blinking.as_millis() / CURSOR_BLINK_HALF_PERIOD.as_millis()) % 2 == 1
+}
+
+/// Time from `elapsed` to the caret's next on/off change (never zero, so a
+/// timer at a phase boundary does not spin).
+pub(crate) fn cursor_blink_until_toggle(elapsed: Duration) -> Duration {
+    let wait = match elapsed.checked_sub(CURSOR_BLINK_HOLD) {
+        None => CURSOR_BLINK_HOLD - elapsed,
+        Some(blinking) => {
+            let half = CURSOR_BLINK_HALF_PERIOD.as_nanos();
+            let into = blinking.as_nanos() % half;
+            Duration::from_nanos((half - into) as u64)
+        }
+    };
+    wait.max(Duration::from_millis(1))
+}
+
+#[cfg(test)]
+mod cursor_blink_tests {
+    use std::time::Duration;
+
+    use super::{cursor_blink_until_toggle, cursor_blink_visible};
+
+    fn ms(value: u64) -> Duration {
+        Duration::from_millis(value)
+    }
+
+    #[test]
+    fn caret_holds_after_input_then_toggles_every_half_second() {
+        for (at, visible) in [
+            (0, true),
+            (499, true),
+            (500, false),
+            (999, false),
+            (1000, true),
+            (1499, true),
+            (1500, false),
+            (2000, true),
+        ] {
+            assert_eq!(cursor_blink_visible(ms(at)), visible, "at {at} ms");
+        }
+    }
+
+    #[test]
+    fn blink_timer_wakes_exactly_at_the_next_change() {
+        assert_eq!(cursor_blink_until_toggle(ms(0)), ms(500));
+        assert_eq!(cursor_blink_until_toggle(ms(120)), ms(380));
+        assert_eq!(cursor_blink_until_toggle(ms(500)), ms(500));
+        assert_eq!(cursor_blink_until_toggle(ms(730)), ms(270));
+        assert_eq!(cursor_blink_until_toggle(ms(1999)), ms(1));
+        // Waking at each reported time lands on a change every time.
+        let mut at = ms(0);
+        let mut shown = cursor_blink_visible(at);
+        for _ in 0..8 {
+            at += cursor_blink_until_toggle(at);
+            assert_ne!(cursor_blink_visible(at), shown, "at {at:?}");
+            shown = cursor_blink_visible(at);
+        }
+    }
+}

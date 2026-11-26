@@ -221,6 +221,8 @@ pub(crate) struct GraphState {
     source: Option<(Arc<LinkIndex>, Option<PathBuf>, bool)>,
     view: Option<Arc<GraphView>>,
     hovered: Option<usize>,
+    /// Holds the keyboard focus while the graph is open (see `on_show_graph`).
+    pub(super) focus: FocusHandle,
     _task: Option<Task<()>>,
 }
 
@@ -228,17 +230,24 @@ impl Editor {
     pub(super) fn on_show_graph(
         &mut self,
         _: &crate::components::ShowGraph,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.close_graph(cx) {
             return;
         }
+        let focus = cx.focus_handle();
+        // The graph covers the document and takes the keyboard focus from
+        // the block below: typing no longer edits it unseen, and its caret
+        // stops blinking (each blink repainted the whole graph). Escape and
+        // the graph shortcut still reach the editor through the overlay.
+        window.focus(&focus, cx);
         self.graph = Some(GraphState {
             local: self.file_path.is_some(),
             source: None,
             view: None,
             hovered: None,
+            focus,
             _task: None,
         });
         cx.notify();
@@ -246,6 +255,10 @@ impl Editor {
 
     pub(super) fn close_graph(&mut self, cx: &mut Context<Self>) -> bool {
         if self.graph.take().is_some() {
+            // Give focus back to the block that had it before the graph.
+            if let Some(active) = self.active_entity_id {
+                self.focus_block(active);
+            }
             cx.notify();
             true
         } else {
@@ -401,6 +414,7 @@ impl Editor {
 
         Some(
             div()
+                .track_focus(&graph.focus)
                 .id("graph-overlay")
                 .absolute()
                 .top_0()
