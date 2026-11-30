@@ -54,9 +54,8 @@ Velotype von manyougz“ im Über-Dialog). PRs nach upstream nur auf ausdrückli
 
 ## Aktueller Stand
 
-Alles ist gepusht (2026-11-26). `main` = `integration` = df79d65, Version 0.7.8. CI auf `integration` und `main` grün
-(Linux, macOS, Windows; Lauf 45892138233). Mac: App aus df79d65 in `/Applications` installiert,
-vorige Fassung als `~/Developer/Velotype-6f89506-backup.app` (ältere: `-40abeec-`, `-fedb93f-`, `-c11ddda-backup.app`). Seit dem 13.10. dazugekommen (Details in der Tabelle „Erledigt“):
+Alles ist gepusht (2026-11-30). `main` = `integration` = 701d9ef, Version 0.7.8, CI grün (Linux, macOS, Windows).
+Mac: App aus 701d9ef in `/Applications/Velin.app` installiert. Seit dem 13.10. dazugekommen (Details in der Tabelle „Erledigt“):
 - **Obsidian-Funktionen** (2026-10-27): Links-Reiter mit Backlinks, ausgehenden Links, unverlinkten Erwähnungen und Tags; `[[`-Vervollständigung;
   Links beim Umbenennen/Verschieben anpassen; Front Matter als Eigenschaften-Tabelle; Tagesnotiz; Vorlagen; Dataview-Abfragen; Graph.
 - **Upstream gemergt** (2026-10-28, `upstream/main`): Umstieg auf `gpui-pre` 0.3.9, PicGo-Server-Upload, .md-Dateizuordnung, optionaler Updater.
@@ -94,6 +93,24 @@ vorige Fassung als `~/Developer/Velotype-6f89506-backup.app` (ältere: `-40abeec
     Verschieben (als Block), Löschen (alles → Tabelle weg, ein Undo-Schritt) wirken auf den Bereich, Einfügen vor/nach dem Bereich.
     Menütexte im Plural bei mehreren (de/en/zh).
   - Alles im Fenster selbst geprüft (Fenster-Screenshots, Maus per CGEvent), Bilder in `~/Developer/velotype-screenshots/`.
+- **2026-11-30 (Mac), gemergt und gepusht (701d9ef)**, nach dem Vergleich mit Obsidian (`~/Documents/Velin-vs-Obsidian/`,
+  Ergebnisse in `ergebnisse/`; Test-Ordner `gross-2000` mit 2000 Notizen, `gen_vault.py`):
+  - `fix/idle-cpu`: Der Cursor blendete weich und forderte alle 33 ms ein Bild an (17–19 % CPU im Leerlauf). Jetzt hartes Blinken
+    (`cursor_blink_visible`, `runtime/mod.rs`), 0,6–2 % CPU. Der Graph nimmt den Fokus (`GraphState::focus`, `track_focus`): Tippen
+    ging vorher unsichtbar ins Dokument.
+  - `feat/graph-layout`, `feat/graph-scale`, `feat/graph-zoom` (`editor/graph.rs`): Anziehung zur Mitte skaliert mit dem Knotenabstand
+    (kein Klumpen mehr); Abstoßung per Barnes-Hut-Quadtree wie d3-force (2000 Notizen ≈ 0,3 s); Kanten und Punkte in einem `canvas`,
+    nur Beschriftungen als Elemente; bis 5000 Notizen (vorher 400). Zoom per Mausrad/Pinch um die Maus (`Camera`), Ziehen verschiebt.
+    Liest der Link-Index neu ein (alle 10 s) und sind Notizen und Links gleich, bleibt die Anordnung (`graph_view(.., previous)`).
+  - `fix/icloud-placeholders` (`editor/cloud_files.rs`): Notizen, die iCloud nur online hält (`SF_DATALESS`), blockierten `read`
+    endlos („Notizen werden gelesen …“ für immer). Ordnerweite Leser überspringen sie und starten den Download
+    (`startDownloadingUbiquitousItemAtURL:`). Offen: `link_rewrite.rs` (Links beim Umbenennen) liest sie noch blockierend.
+  - `fix/titlebar-double-click` (`window_chrome.rs`): Doppelklick auf die Titelleiste zoomt (Systemeinstellung) über
+    `window.titlebar_double_click()`.
+  - Offen aus dem Vergleich: Rechtschreibprüfung blockiert den UI-Thread 250–700 ms (perf.log), Diagrammfarben im dunklen Theme
+    (Torte, ER), einklappbare Callouts (`[!tip]-`), Formeln im Fließtext, Gantt-Beschriftung/Sequenz-Selbstnachricht, Filter und
+    Gruppen im Graphen, Graph-Knopf in der Seitenleiste.
+  - Achtung: GitHub-macOS-Runner wurden mehrfach nach 15 min ohne Start abgebrochen (`gh run rerun --failed`).
 - **Sichtkontrolle selbst machen:** nur das Velotype-Fenster fotografieren (`screencapture -l <Fenster-ID>`, ID per Swift
   `CGWindowListCopyWindowInfo` nach PID), nie den ganzen Bildschirm. Test-Build direkt starten
   (`dist/Velotype.app/Contents/MacOS/velotype <Dateien>`); liegt das Fenster der installierten App an derselben Stelle, bekommt es die
