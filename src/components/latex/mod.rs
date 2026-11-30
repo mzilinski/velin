@@ -33,6 +33,21 @@ pub(crate) struct LatexSvgRender {
     pub(crate) svg: String,
 }
 
+impl LatexSvgRender {
+    /// Width and height of the formula in pixels, from the SVG's viewBox.
+    pub(crate) fn size(&self) -> Option<(f32, f32)> {
+        let start = self.svg.find("viewBox=\"")? + "viewBox=\"".len();
+        let end = start + self.svg[start..].find('"')?;
+        let mut numbers = self.svg[start..end]
+            .split_whitespace()
+            .map(|value| value.parse::<f32>().ok());
+        // Skip min-x and min-y.
+        numbers.next()??;
+        numbers.next()??;
+        Some((numbers.next()??, numbers.next()??))
+    }
+}
+
 /// Parse a raw `$$...$$` Markdown block into the LaTeX body it contains.
 pub(crate) fn parse_display_math_source(raw: &str) -> Option<DisplayMathSource> {
     let raw = raw.trim_matches('\n').to_string();
@@ -69,13 +84,23 @@ pub(crate) fn inline_math_font_size(base_font_size: f32) -> f32 {
     base_font_size * INLINE_MATH_SCALE
 }
 
+/// How a formula is set: on its own line, or within a line of text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum MathMode {
+    /// `$$…$$`: display style (limits above and below, full-size fractions).
+    Display,
+    /// `$…$`: text style, as TeX and KaTeX set inline math (limits beside
+    /// the operator, smaller fractions), with little padding.
+    Inline,
+}
+
 /// Render a display-math source into a cached SVG file.
 pub(crate) fn render_display_math_svg(
     source: &DisplayMathSource,
     text_color: Hsla,
     font_size: f32,
 ) -> anyhow::Result<LatexSvgRender> {
-    render_latex_svg_to_cache(&source.body, text_color, font_size)
+    render_latex_svg_to_cache(&source.body, text_color, font_size, MathMode::Display)
 }
 
 /// Render an inline LaTeX body into a cached SVG file.
@@ -84,7 +109,7 @@ pub(crate) fn render_inline_math_svg(
     text_color: Hsla,
     font_size: f32,
 ) -> anyhow::Result<LatexSvgRender> {
-    render_latex_svg_to_cache(latex, text_color, font_size)
+    render_latex_svg_to_cache(latex, text_color, font_size, MathMode::Inline)
 }
 
 /// Renders a formula and retains its SVG at a parameter-derived cache path.
@@ -92,9 +117,10 @@ fn render_latex_svg_to_cache(
     latex: &str,
     text_color: Hsla,
     font_size: f32,
+    mode: MathMode,
 ) -> anyhow::Result<LatexSvgRender> {
-    let svg = render_latex_to_svg(latex, text_color, font_size)?;
-    let key = latex_cache_key(latex, text_color, font_size);
+    let svg = render_latex_to_svg(latex, text_color, font_size, mode)?;
+    let key = latex_cache_key(latex, text_color, font_size, mode);
     let path = latex_cache_dir()?.join(format!("{key}.svg"));
     if path.exists() {
         mark_svg_cache_hit(&path);
@@ -110,15 +136,30 @@ pub(crate) fn render_latex_to_svg(
     latex: &str,
     text_color: Hsla,
     font_size: f32,
+    mode: MathMode,
 ) -> anyhow::Result<String> {
     let parsed = ratex_parser::parse(latex).map_err(|err| anyhow!("{err}"))?;
-    let layout = ratex_layout::layout(&parsed, &ratex_layout::LayoutOptions::default());
+    let (style, padding) = match mode {
+        MathMode::Display => (
+            ratex_types::math_style::MathStyle::Display,
+            (font_size * 0.35).max(4.0),
+        ),
+        MathMode::Inline => (
+            ratex_types::math_style::MathStyle::Text,
+            (font_size * 0.08).max(1.0),
+        ),
+    };
+    let options = ratex_layout::LayoutOptions {
+        style,
+        ..ratex_layout::LayoutOptions::default()
+    };
+    let layout = ratex_layout::layout(&parsed, &options);
     let display_list = ratex_layout::to_display_list(&layout);
     let mut svg = ratex_svg::render_to_svg(
         &display_list,
         &ratex_svg::SvgOptions {
             font_size: f64::from(font_size.max(1.0)),
-            padding: f64::from((font_size * 0.35).max(4.0)),
+            padding: f64::from(padding),
             embed_glyphs: true,
             ..ratex_svg::SvgOptions::default()
         },
@@ -128,9 +169,15 @@ pub(crate) fn render_latex_to_svg(
 }
 
 /// Stable cache key for formula content and visual parameters.
-pub(crate) fn latex_cache_key(latex: &str, text_color: Hsla, font_size: f32) -> String {
+pub(crate) fn latex_cache_key(
+    latex: &str,
+    text_color: Hsla,
+    font_size: f32,
+    mode: MathMode,
+) -> String {
     let mut hasher = DefaultHasher::new();
     latex.hash(&mut hasher);
+    mode.hash(&mut hasher);
     svg_color(text_color).hash(&mut hasher);
     font_size.to_bits().hash(&mut hasher);
     format!("{:016x}", hasher.finish())
@@ -207,8 +254,18 @@ mod tests {
 
     #[test]
     fn cache_key_changes_with_theme_inputs() {
-        let first = latex_cache_key("\\frac{1}{2}", Hsla::from(rgba(0xffffffff)), 18.0);
-        let second = latex_cache_key("\\frac{1}{2}", Hsla::from(rgba(0x000000ff)), 18.0);
+        let first = latex_cache_key(
+            "\\frac{1}{2}",
+            Hsla::from(rgba(0xffffffff)),
+            18.0,
+            MathMode::Display,
+        );
+        let second = latex_cache_key(
+            "\\frac{1}{2}",
+            Hsla::from(rgba(0x000000ff)),
+            18.0,
+            MathMode::Display,
+        );
         assert_ne!(first, second);
     }
 
@@ -224,14 +281,50 @@ mod tests {
 
     #[test]
     fn renders_basic_formula_svg() {
-        let svg =
-            render_latex_to_svg("\\frac{1}{2}", Hsla::from(rgba(0xffffffff)), 18.0).expect("svg");
+        let svg = render_latex_to_svg(
+            "\\frac{1}{2}",
+            Hsla::from(rgba(0xffffffff)),
+            18.0,
+            MathMode::Display,
+        )
+        .expect("svg");
         assert!(svg.contains("<svg"));
         assert!(svg.contains("</svg>"));
     }
 
     #[test]
     fn invalid_latex_returns_error() {
-        assert!(render_latex_to_svg("\\frac{a}", Hsla::from(rgba(0xffffffff)), 18.0).is_err());
+        assert!(
+            render_latex_to_svg(
+                "\\frac{a}",
+                Hsla::from(rgba(0xffffffff)),
+                18.0,
+                MathMode::Display
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn inline_math_is_set_in_text_style() {
+        let color = Hsla::from(rgba(0xffffffff));
+        let sum = "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}";
+        let size = |mode| {
+            let svg = render_latex_to_svg(sum, color, 18.0, mode).expect("svg");
+            LatexSvgRender {
+                path: PathBuf::new(),
+                svg,
+            }
+            .size()
+            .expect("viewBox")
+        };
+        let (_, display_height) = size(MathMode::Display);
+        let (_, inline_height) = size(MathMode::Inline);
+        // Limits beside the sum and a text-size fraction: much flatter, so
+        // the formula fits a line of text without being shrunk.
+        assert!(
+            inline_height < display_height * 0.7,
+            "{inline_height} vs {display_height}"
+        );
     }
 }
