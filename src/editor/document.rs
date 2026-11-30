@@ -1357,12 +1357,14 @@ impl Editor {
         lines: &[String],
     ) -> Option<Entity<super::Block>> {
         if let Some(header_index) = lines.iter().position(|line| !line.trim().is_empty())
-            && let Some((variant, title)) = CalloutVariant::parse_header_line(&lines[header_index])
+            && let Some((variant, fold, title)) =
+                CalloutVariant::parse_header_line(&lines[header_index])
         {
             return Self::build_native_callout_block(
                 cx,
                 &lines[header_index + 1..],
                 variant,
+                fold,
                 title,
             );
         }
@@ -1597,6 +1599,7 @@ impl Editor {
         cx: &mut Context<Self>,
         lines: &[String],
         variant: CalloutVariant,
+        fold: Option<crate::components::CalloutFold>,
         title: String,
     ) -> Option<Entity<super::Block>> {
         let mut children = Vec::new();
@@ -1739,13 +1742,12 @@ impl Editor {
             append_quote_separator_children(&mut children, pending_blank_lines, cx);
         }
 
-        let block = Editor::new_block(
-            cx,
-            BlockRecord::new(
-                BlockKind::Callout(variant),
-                InlineTextTree::from_markdown(&title),
-            ),
+        let mut record = BlockRecord::new(
+            BlockKind::Callout(variant),
+            InlineTextTree::from_markdown(&title),
         );
+        record.callout_fold = fold;
+        let block = Editor::new_block(cx, record);
         attach_child_blocks(&block, children, cx);
         Some(block)
     }
