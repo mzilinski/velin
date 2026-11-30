@@ -148,8 +148,167 @@ impl MermaidPalette {
         theme.pie_legend_text_color = self.text.clone();
         theme.pie_stroke_color = self.background.clone();
         theme.pie_outer_stroke_color = self.node_border.clone();
+        // The stock pie colours are near-black (dark) or near-white (light)
+        // and hard to tell apart; these are mid tones that read on the theme
+        // background and under the slice labels in the theme's text colour.
+        theme.pie_colors = if self.dark {
+            PIE_COLORS_DARK
+        } else {
+            PIE_COLORS_LIGHT
+        }
+        .map(str::to_string);
         theme
     }
+}
+
+/// Pie slice colours on dark themes (light slice labels).
+const PIE_COLORS_DARK: [&str; 12] = [
+    "#3d6fa5", "#c0712d", "#b8494f", "#3f8f89", "#4f8a43", "#a8892b", "#85598a", "#b85f77",
+    "#7a5b45", "#5f6b78", "#2f7f9e", "#8a6fb8",
+];
+
+/// Pie slice colours on light themes (dark slice labels).
+const PIE_COLORS_LIGHT: [&str; 12] = [
+    "#9cc3e6", "#f5b97a", "#ef9a9a", "#92d0c9", "#a5d69a", "#e9cf6f", "#c9a7d6", "#f4b6c9",
+    "#cdb39a", "#c3c8cf", "#8fd0e8", "#b9aef0",
+];
+
+/// Bumped when Velin changes rendered SVGs itself, so cached diagrams from
+/// an older Velin are rendered again.
+const RENDER_REVISION: u32 = 2;
+
+/// ER relationship ends as the renderer draws them, and as Velin redraws them.
+///
+/// The renderer turns every end symbol in the direction of the line, so at
+/// the far end the symbols point into the entity box, which is painted over
+/// them: `||` shows one bar, `o{` a circle without the foot, `|{` nothing.
+/// The replacements are drawn outward from the box edge (origin) along +x;
+/// the far end is turned round by 180° to match.
+const ER_END_SYMBOLS: [(&str, &str); 4] = [
+    // || exactly one
+    (
+        "<path d=\"M 0 -6 L 0 6 M 5 -6 L 5 6\"",
+        "<path d=\"M 4 -6 L 4 6 M 9 -6 L 9 6\"",
+    ),
+    // |o zero or one
+    (
+        "<g><circle cx=\"-4\" cy=\"0\" r=\"4\" STYLE/><path d=\"M 4 -6 L 4 6\"",
+        "<g><circle cx=\"14\" cy=\"0\" r=\"4\" STYLE/><path d=\"M 4 -6 L 4 6\"",
+    ),
+    // }| one or more
+    (
+        "<path d=\"M 0 -6 L 0 6 M 0 0 L 8 -6 M 0 0 L 8 6\"",
+        "<path d=\"M 0 -7 L 11 0 L 0 7 M 14 -6 L 14 6\"",
+    ),
+    // }o zero or more
+    (
+        "<g><circle cx=\"-4\" cy=\"0\" r=\"4\" STYLE/><path d=\"M 4 0 L 12 -6 M 4 0 L 12 6\"",
+        "<g><circle cx=\"16\" cy=\"0\" r=\"4\" STYLE/><path d=\"M 0 -7 L 11 0 L 0 7\"",
+    ),
+];
+
+/// Redraws the ER relationship end symbols of `svg` (see [`ER_END_SYMBOLS`]).
+fn fix_er_end_symbols(svg: &str) -> String {
+    const GROUP: &str = "<g transform=\"translate(";
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    // The first point of the edge path the following symbols belong to.
+    let mut edge_start: Option<(f32, f32)> = None;
+    loop {
+        let next_edge = rest.find("class=\"edgePath\"");
+        let next_group = rest.find(GROUP);
+        match (next_edge, next_group) {
+            (Some(edge), group) if group.is_none_or(|group| edge < group) => {
+                let after = &rest[edge..];
+                edge_start = after
+                    .find(" d=\"M ")
+                    .and_then(|at| parse_point(&after[at + 6..], ','));
+                out.push_str(&rest[..edge + 1]);
+                rest = &rest[edge + 1..];
+            }
+            (_, Some(group)) => {
+                out.push_str(&rest[..group]);
+                rest = &rest[group..];
+                let Some(fixed) = fix_er_end_symbol(rest, edge_start) else {
+                    out.push_str(GROUP);
+                    rest = &rest[GROUP.len()..];
+                    continue;
+                };
+                out.push_str(&fixed.0);
+                rest = &rest[fixed.1..];
+            }
+            (_, None) => {
+                out.push_str(rest);
+                return out;
+            }
+        }
+    }
+}
+
+/// The redrawn symbol group at the start of `svg` and the length of the
+/// original, or `None` when the group is no ER end symbol.
+fn fix_er_end_symbol(svg: &str, edge_start: Option<(f32, f32)>) -> Option<(String, usize)> {
+    let head_end = svg.find(")\">")?;
+    let head = &svg[..head_end];
+    let point = parse_point(head.strip_prefix("<g transform=\"translate(")?, ' ')?;
+    let angle = head
+        .split("rotate(")
+        .nth(1)
+        .and_then(|value| value.parse::<f32>().ok())?;
+    let body = &svg[head_end + 3..];
+    let (original, replacement) = ER_END_SYMBOLS.iter().find_map(|(original, replacement)| {
+        let (before, after) = original.split_once("STYLE").unwrap_or((original, ""));
+        // The circle's style attributes sit between the two parts.
+        if !body.starts_with(before) {
+            return None;
+        }
+        let style_len = if after.is_empty() {
+            0
+        } else {
+            body[before.len()..].find(after)?
+        };
+        let style = &body[before.len()..before.len() + style_len];
+        // The style stays within the circle element.
+        if style.contains('>') {
+            return None;
+        }
+        Some((
+            format!("{before}{style}{after}"),
+            replacement.replacen("STYLE", style, 1),
+        ))
+    })?;
+    // The symbol group ends with this element's own close plus the group's.
+    let close = body[original.len()..].find("</g>")? + "</g>".len();
+    let close = if original.starts_with("<g>") {
+        close + body[original.len() + close..].find("</g>")? + "</g>".len()
+    } else {
+        close
+    };
+    let tail = &body[original.len()..original.len() + close];
+    let at_start = edge_start
+        .is_some_and(|start| (start.0 - point.0).abs() < 0.02 && (start.1 - point.1).abs() < 0.02);
+    let angle = if at_start { angle } else { angle + 180.0 };
+    Some((
+        format!(
+            "<g transform=\"translate({:.2} {:.2}) rotate({angle:.2})\">{replacement}{tail}",
+            point.0, point.1
+        ),
+        head_end + 3 + original.len() + close,
+    ))
+}
+
+/// Parses `x<separator>y` at the start of `text`.
+fn parse_point(text: &str, separator: char) -> Option<(f32, f32)> {
+    let number = |text: &str| {
+        let end = text
+            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+            .unwrap_or(text.len());
+        Some((text[..end].parse::<f32>().ok()?, end))
+    };
+    let (x, used) = number(text)?;
+    let text = text[used..].strip_prefix(separator)?;
+    let (y, _) = number(text)?;
+    Some((x, y))
 }
 
 /// Formats `color` as opaque `#rrggbb`, compositing it over `background`
@@ -355,7 +514,7 @@ fn render_mermaid_raw(source: &str, palette: &MermaidPalette) -> anyhow::Result<
     if svg.contains("class=\"error-text\"") || svg.contains("Syntax error in text") {
         return Err(anyhow::anyhow!("Mermaid syntax error"));
     }
-    Ok(svg)
+    Ok(fix_er_end_symbols(&svg))
 }
 
 /// Stable cache key for Mermaid content rendered with the given palette.
@@ -363,6 +522,7 @@ pub(crate) fn mermaid_cache_key(source: &str, palette: &MermaidPalette) -> Strin
     let mut hasher = DefaultHasher::new();
     source.hash(&mut hasher);
     palette.fingerprint().hash(&mut hasher);
+    RENDER_REVISION.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
@@ -1090,5 +1250,37 @@ mod tests {
         remove_cache_file(&narrow.path);
         remove_cache_file(&wide.path);
         remove_cache_file(&base_path);
+    }
+
+    #[test]
+    fn pie_slices_use_mid_tones_on_both_themes() {
+        let luminance = |hex: &str| {
+            let channel = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).unwrap() as f32;
+            (0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)) / 255.0
+        };
+        let dark = dark_palette().renderer_theme();
+        let light = MermaidPalette::from_theme(&Theme::light_theme()).renderer_theme();
+        // Neither near-black slices on a dark page nor near-white on a light one.
+        assert!(dark.pie_colors.iter().all(|color| luminance(color) > 0.25));
+        assert!(light.pie_colors.iter().all(|color| luminance(color) < 0.85));
+    }
+
+    #[test]
+    fn er_end_symbols_point_away_from_both_entities() {
+        let source = "erDiagram\n    KUNDE ||--o{ BESTELLUNG : gibt\n    BESTELLUNG ||--|{ POSTEN : enthaelt\n    POSTEN }o--o| ARTIKEL : nennt";
+        let svg = render_mermaid_raw(source, &dark_palette()).expect("ER renders");
+        // None of the renderer's own symbols is left, on any of the edges.
+        assert!(!svg.contains("<path d=\"M 0 -6 L 0 6 M 5 -6 L 5 6\""));
+        assert!(!svg.contains("cx=\"-4\""));
+        // Each of the three edges is drawn top to bottom (rotate 90); its far
+        // end is turned round.
+        assert_eq!(svg.matches("rotate(270.00)").count(), 3);
+        assert_eq!(svg.matches("rotate(90.00)").count(), 3);
+    }
+
+    #[test]
+    fn er_symbol_fix_leaves_other_groups_alone() {
+        let svg = "<svg><path class=\"edgePath\" d=\"M 0,0 L 10,0\"/><g transform=\"translate(5 5) rotate(0)\"><text>x</text></g></svg>";
+        assert_eq!(fix_er_end_symbols(svg), svg);
     }
 }
