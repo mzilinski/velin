@@ -2,8 +2,10 @@
 //! laid out by a force simulation. The local graph shows the notes within
 //! two links of the current one.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -15,7 +17,7 @@ use crate::i18n::I18nManager;
 use crate::theme::Theme;
 
 /// Notes shown at most; the best connected are kept.
-const MAX_NODES: usize = 400;
+const MAX_NODES: usize = 5000;
 /// Links followed from the current note in the local graph.
 const LOCAL_DEPTH: usize = 2;
 /// Up to this many notes every label is shown.
@@ -160,22 +162,14 @@ pub(crate) fn layout(count: usize, edges: &[(usize, usize)]) -> Vec<(f32, f32)> 
     let mut temperature = 0.1_f32;
     let cooling = temperature / iterations as f32;
     let mut displacement = vec![(0.0_f32, 0.0_f32); count];
+    let mut pending = Vec::new();
     for _ in 0..iterations {
         displacement
             .iter_mut()
             .for_each(|delta| *delta = (0.0, 0.0));
-        for left in 0..count {
-            for right in left + 1..count {
-                let dx = positions[left].0 - positions[right].0;
-                let dy = positions[left].1 - positions[right].1;
-                let distance = (dx * dx + dy * dy).sqrt().max(0.001);
-                let force = k * k / distance;
-                let (fx, fy) = (dx / distance * force, dy / distance * force);
-                displacement[left].0 += fx;
-                displacement[left].1 += fy;
-                displacement[right].0 -= fx;
-                displacement[right].1 -= fy;
-            }
+        let tree = QuadTree::new(&positions);
+        for (index, delta) in displacement.iter_mut().enumerate() {
+            *delta = tree.repulsion(index, positions[index], k * k, &mut pending);
         }
         for &(left, right) in edges {
             let dx = positions[left].0 - positions[right].0;
@@ -222,6 +216,167 @@ pub(crate) fn layout(count: usize, edges: &[(usize, usize)]) -> Vec<(f32, f32)> 
         .collect()
 }
 
+/// Opening angle of the Barnes–Hut approximation: a cell whose size is
+/// less than this share of its distance pushes as one body. Larger is faster
+/// and coarser; d3-force (Obsidian's graph) uses 0.9.
+const THETA: f32 = 0.9;
+
+/// A quadtree over the node positions for the Barnes–Hut approximation of
+/// the repulsion: far-away groups of nodes push as one body at their centre
+/// of mass, so a step costs about `n log n` instead of `n²`.
+struct QuadTree {
+    cells: Vec<QuadCell>,
+}
+
+struct QuadCell {
+    /// Centre of mass and number of nodes in the cell.
+    mass_x: f32,
+    mass_y: f32,
+    mass: f32,
+    /// Edge length of the cell.
+    size: f32,
+    /// The node of a cell holding exactly one.
+    node: Option<usize>,
+    /// Indices of the sub-cells, [`NO_CELL`] where empty; all of them for a
+    /// leaf.
+    children: [u32; 4],
+}
+
+const NO_CELL: u32 = u32::MAX;
+
+impl QuadTree {
+    /// Cells deeper than this hold all their (nearly coinciding) nodes.
+    const MAX_DEPTH: usize = 24;
+
+    fn new(positions: &[(f32, f32)]) -> Self {
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &(x, y) in positions {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        let size = (max_x - min_x).max(max_y - min_y).max(1e-6);
+        let mut tree = Self {
+            cells: Vec::with_capacity(positions.len() * 2),
+        };
+        let mut nodes = (0..positions.len()).collect::<Vec<_>>();
+        let mut scratch = vec![0; positions.len()];
+        tree.insert(positions, &mut nodes, &mut scratch, (min_x, min_y), size, 0);
+        tree
+    }
+
+    /// Adds the cell holding `nodes` within the square at `origin` and
+    /// returns its index. `scratch` is as long as `nodes`.
+    fn insert(
+        &mut self,
+        positions: &[(f32, f32)],
+        nodes: &mut [usize],
+        scratch: &mut [usize],
+        origin: (f32, f32),
+        size: f32,
+        depth: usize,
+    ) -> u32 {
+        let mass = nodes.len() as f32;
+        let (sum_x, sum_y) = nodes.iter().fold((0.0, 0.0), |(x, y), &node| {
+            (x + positions[node].0, y + positions[node].1)
+        });
+        let cell = self.cells.len();
+        self.cells.push(QuadCell {
+            mass_x: sum_x / mass,
+            mass_y: sum_y / mass,
+            mass,
+            size,
+            node: (nodes.len() == 1).then(|| nodes[0]),
+            children: [NO_CELL; 4],
+        });
+        if nodes.len() == 1 || depth >= Self::MAX_DEPTH {
+            return cell as u32;
+        }
+        // Group the nodes by quadrant (a counting sort through `scratch`).
+        let half = size / 2.0;
+        let quadrant = |node: usize| {
+            let (x, y) = positions[node];
+            usize::from(x >= origin.0 + half) + 2 * usize::from(y >= origin.1 + half)
+        };
+        let mut counts = [0; 4];
+        for &node in nodes.iter() {
+            counts[quadrant(node)] += 1;
+        }
+        let mut starts = [0, counts[0], counts[0] + counts[1], 0];
+        starts[3] = starts[2] + counts[2];
+        let mut next = starts;
+        for &node in nodes.iter() {
+            let part = quadrant(node);
+            scratch[next[part]] = node;
+            next[part] += 1;
+        }
+        nodes.copy_from_slice(scratch);
+        for part in 0..4 {
+            let range = starts[part]..starts[part] + counts[part];
+            if range.is_empty() {
+                continue;
+            }
+            let child_origin = (
+                origin.0 + half * (part % 2) as f32,
+                origin.1 + half * (part / 2) as f32,
+            );
+            let child = self.insert(
+                positions,
+                &mut nodes[range.clone()],
+                &mut scratch[range],
+                child_origin,
+                half,
+                depth + 1,
+            );
+            self.cells[cell].children[part] = child;
+        }
+        cell as u32
+    }
+
+    /// The push of all other nodes on `node` at `position`, each with
+    /// strength `strength / distance`. `pending` is reused between calls.
+    fn repulsion(
+        &self,
+        node: usize,
+        position: (f32, f32),
+        strength: f32,
+        pending: &mut Vec<u32>,
+    ) -> (f32, f32) {
+        let mut force = (0.0, 0.0);
+        pending.clear();
+        pending.push(0);
+        while let Some(index) = pending.pop() {
+            let cell = &self.cells[index as usize];
+            if cell.node == Some(node) {
+                continue;
+            }
+            let dx = position.0 - cell.mass_x;
+            let dy = position.1 - cell.mass_y;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let leaf = cell.children == [NO_CELL; 4];
+            if cell.node.is_none() && leaf && distance < 1e-4 {
+                // A cell of coinciding nodes, among them this one.
+                continue;
+            }
+            let distance = distance.max(0.001);
+            if leaf || cell.size / distance < THETA {
+                let push = cell.mass * strength / distance;
+                force.0 += dx / distance * push;
+                force.1 += dy / distance * push;
+            } else {
+                pending.extend(
+                    cell.children
+                        .iter()
+                        .copied()
+                        .filter(|&child| child != NO_CELL),
+                );
+            }
+        }
+        force
+    }
+}
+
 /// The open graph overlay.
 pub(crate) struct GraphState {
     local: bool,
@@ -229,6 +384,8 @@ pub(crate) struct GraphState {
     source: Option<(Arc<LinkIndex>, Option<PathBuf>, bool)>,
     view: Option<Arc<GraphView>>,
     hovered: Option<usize>,
+    /// Where the graph was painted last, to find the node under the mouse.
+    canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Holds the keyboard focus while the graph is open (see `on_show_graph`).
     pub(super) focus: FocusHandle,
     _task: Option<Task<()>>,
@@ -255,6 +412,7 @@ impl Editor {
             source: None,
             view: None,
             hovered: None,
+            canvas_bounds: Rc::default(),
             focus,
             _task: None,
         });
@@ -472,44 +630,6 @@ impl Editor {
     ) -> AnyElement {
         let c = &theme.colors;
         let t = &theme.typography;
-        const PADDING: f32 = 36.0;
-        let place = |bounds: Bounds<Pixels>, (x, y): (f32, f32)| {
-            let width = (bounds.size.width - px(PADDING * 2.0)).max(px(1.0));
-            let height = (bounds.size.height - px(PADDING * 2.0)).max(px(1.0));
-            point(
-                bounds.origin.x + px(PADDING) + width * x,
-                bounds.origin.y + px(PADDING) + height * y,
-            )
-        };
-        let edge_color = c.table_border;
-        let highlight = c.text_link;
-        let edges_view = view.clone();
-        let edges = canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                for (lit, color, width) in [(false, edge_color, 1.0), (true, highlight, 1.5)] {
-                    let mut builder = PathBuilder::stroke(px(width));
-                    let mut any = false;
-                    for &(left, right) in &edges_view.edges {
-                        let touches = hovered.is_some_and(|node| node == left || node == right);
-                        if touches != lit {
-                            continue;
-                        }
-                        builder.move_to(place(bounds, edges_view.positions[left]));
-                        builder.line_to(place(bounds, edges_view.positions[right]));
-                        any = true;
-                    }
-                    if any && let Ok(path) = builder.build() {
-                        window.paint_path(path, color);
-                    }
-                }
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
-
         let linked = hovered
             .map(|node| {
                 view.edges
@@ -522,105 +642,224 @@ impl Editor {
                     .collect::<HashSet<_>>()
             })
             .unwrap_or_default();
+        let current_node = view
+            .nodes
+            .iter()
+            .position(|node| current.as_ref() == Some(&node.path));
+        let canvas_bounds = self
+            .graph
+            .as_ref()
+            .map(|graph| graph.canvas_bounds.clone())
+            .unwrap_or_default();
+
+        // Edges and dots are painted in one element: thousands of nodes stay
+        // cheap. Only the few labels are elements of their own.
+        let paint_view = view.clone();
+        let paint_linked = linked.clone();
+        let store_bounds = canvas_bounds.clone();
+        let edge_color = c.table_border;
+        let highlight = c.text_link;
+        let dot_color = c.text_placeholder;
+        let ring_color = c.text_default;
+        let painted = canvas(
+            move |bounds, _, _| store_bounds.set(Some(bounds)),
+            move |bounds, _, window, _| {
+                let view = &paint_view;
+                for (lit, color, width) in [(false, edge_color, 1.0), (true, highlight, 1.5)] {
+                    let mut builder = PathBuilder::stroke(px(width));
+                    let mut any = false;
+                    for &(left, right) in &view.edges {
+                        let touches = hovered.is_some_and(|node| node == left || node == right);
+                        if touches != lit {
+                            continue;
+                        }
+                        builder.move_to(graph_point(bounds, view.positions[left]));
+                        builder.line_to(graph_point(bounds, view.positions[right]));
+                        any = true;
+                    }
+                    if any && let Ok(path) = builder.build() {
+                        window.paint_path(path, color);
+                    }
+                }
+                let scale = dot_scale(view.nodes.len());
+                for (index, node) in view.nodes.iter().enumerate() {
+                    let size = dot_size(node.degree, scale);
+                    let centre = graph_point(bounds, view.positions[index]);
+                    let is_current = current_node == Some(index);
+                    let lit = hovered == Some(index) || paint_linked.contains(&index);
+                    if is_current {
+                        let ring = size + 4.0;
+                        window.paint_quad(
+                            fill(dot_bounds(centre, ring), ring_color).corner_radii(px(ring / 2.0)),
+                        );
+                    }
+                    let color = if is_current || lit {
+                        highlight
+                    } else {
+                        dot_color
+                    };
+                    window.paint_quad(
+                        fill(dot_bounds(centre, size), color).corner_radii(px(size / 2.0)),
+                    );
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+
         let mut by_degree = (0..view.nodes.len()).collect::<Vec<_>>();
         by_degree.sort_by(|left, right| view.nodes[*right].degree.cmp(&view.nodes[*left].degree));
         let labelled = by_degree.into_iter().take(15).collect::<HashSet<_>>();
         let all_labels = view.nodes.len() <= ALL_LABELS_UP_TO;
-
-        let nodes = view.nodes.iter().enumerate().map(|(index, node)| {
-            let size = (6.0 + (node.degree as f32).sqrt() * 3.0).min(20.0);
-            let (x, y) = view.positions[index];
-            let is_current = current.as_ref() == Some(&node.path);
-            let lit = hovered == Some(index) || linked.contains(&index);
-            let color = if is_current || lit {
-                c.text_link
-            } else {
-                c.text_placeholder
-            };
-            let label = all_labels || is_current || lit || labelled.contains(&index);
-            let path = node.path.clone();
-            // The node and its label, centred on the position.
-            div()
-                .id(("graph-node", index))
-                .absolute()
-                .left(relative(x))
-                .top(relative(y))
-                .ml(px(-60.0))
-                .mt(px(-size / 2.0))
-                .w(px(120.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .cursor_pointer()
-                .on_hover(cx.listener(move |this, hover: &bool, _, cx| {
-                    if let Some(graph) = this.graph.as_mut() {
-                        let next = if *hover {
-                            Some(index)
-                        } else if graph.hovered == Some(index) {
-                            None
-                        } else {
-                            graph.hovered
-                        };
-                        if graph.hovered != next {
-                            graph.hovered = next;
-                            cx.notify();
-                        }
-                    }
-                }))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.close_graph(cx);
-                    this.open_path_and_reveal(path.clone(), None, window, cx);
-                }))
-                .child(
-                    div()
-                        .size(px(size))
-                        .rounded_full()
-                        .bg(color)
-                        .when(is_current, |dot| {
-                            dot.border_2().border_color(c.text_default)
-                        }),
-                )
-                .when(label, |item| {
-                    item.child(
+        let scale = dot_scale(view.nodes.len());
+        let labels = view
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                all_labels
+                    || current_node == Some(*index)
+                    || hovered == Some(*index)
+                    || linked.contains(index)
+                    || labelled.contains(index)
+            })
+            .map(|(index, node)| {
+                let size = dot_size(node.degree, scale);
+                let (x, y) = view.positions[index];
+                let lit = current_node == Some(index)
+                    || hovered == Some(index)
+                    || linked.contains(&index);
+                div()
+                    .absolute()
+                    .left(relative(x))
+                    .top(relative(y))
+                    .ml(px(-60.0))
+                    .mt(px(size / 2.0 + 2.0))
+                    .w(px(120.0))
+                    .flex()
+                    .justify_center()
+                    .child(
                         div()
                             .max_w(px(120.0))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_size(px(t.dialog_body_size * 0.8))
-                            .text_color(if is_current || lit {
+                            .text_color(if lit {
                                 c.text_default
                             } else {
                                 c.text_placeholder
                             })
                             .child(SharedString::from(node.name.clone())),
                     )
-                })
-        });
+            })
+            .collect::<Vec<_>>();
 
+        let hover_view = view.clone();
+        let hover_bounds = canvas_bounds.clone();
         div()
+            .id("graph-canvas")
             .flex_1()
             .relative()
             .overflow_hidden()
-            .child(edges)
+            .when(hovered.is_some(), |canvas| canvas.cursor_pointer())
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let next = hover_bounds
+                    .get()
+                    .and_then(|bounds| node_at(&hover_view, bounds, event.position));
+                if let Some(graph) = this.graph.as_mut()
+                    && graph.hovered != next
+                {
+                    graph.hovered = next;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let Some(path) = this
+                    .graph
+                    .as_ref()
+                    .and_then(|graph| graph.hovered)
+                    .and_then(|index| view.nodes.get(index))
+                    .map(|node| node.path.clone())
+                else {
+                    return;
+                };
+                this.close_graph(cx);
+                this.open_path_and_reveal(path, None, window, cx);
+            }))
+            .child(painted)
             .child(
                 // Inset by the canvas padding so relative positions match.
                 div()
                     .absolute()
-                    .top(px(PADDING))
-                    .bottom(px(PADDING))
-                    .left(px(PADDING))
-                    .right(px(PADDING))
-                    .children(nodes),
+                    .top(px(GRAPH_PADDING))
+                    .bottom(px(GRAPH_PADDING))
+                    .left(px(GRAPH_PADDING))
+                    .right(px(GRAPH_PADDING))
+                    .children(labels),
             )
             .into_any_element()
     }
+}
+
+/// Space around the nodes inside the graph panel.
+const GRAPH_PADDING: f32 = 36.0;
+
+/// Where `position` (0..1 on both axes) lies within `bounds`.
+fn graph_point(bounds: Bounds<Pixels>, (x, y): (f32, f32)) -> Point<Pixels> {
+    let width = (bounds.size.width - px(GRAPH_PADDING * 2.0)).max(px(1.0));
+    let height = (bounds.size.height - px(GRAPH_PADDING * 2.0)).max(px(1.0));
+    point(
+        bounds.origin.x + px(GRAPH_PADDING) + width * x,
+        bounds.origin.y + px(GRAPH_PADDING) + height * y,
+    )
+}
+
+/// Smaller dots when there are many, so the graph does not turn into one
+/// grey area.
+fn dot_scale(count: usize) -> f32 {
+    (400.0 / count.max(1) as f32).sqrt().clamp(0.45, 1.0)
+}
+
+/// Diameter of a node's dot: better linked notes are bigger.
+fn dot_size(degree: usize, scale: f32) -> f32 {
+    (6.0 + (degree as f32).sqrt() * 3.0).min(20.0) * scale
+}
+
+fn dot_bounds(centre: Point<Pixels>, size: f32) -> Bounds<Pixels> {
+    Bounds::new(
+        point(centre.x - px(size / 2.0), centre.y - px(size / 2.0)),
+        gpui::size(px(size), px(size)),
+    )
+}
+
+/// The node under `position`, if any: the nearest one whose dot (with a few
+/// pixels to spare) contains it.
+fn node_at(view: &GraphView, bounds: Bounds<Pixels>, position: Point<Pixels>) -> Option<usize> {
+    let scale = dot_scale(view.nodes.len());
+    view.nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| {
+            let centre = graph_point(bounds, view.positions[index]);
+            let dx = f32::from(position.x - centre.x);
+            let dy = f32::from(position.y - centre.y);
+            let distance = (dx * dx + dy * dy).sqrt();
+            let reach = dot_size(node.degree, scale) / 2.0 + 4.0;
+            (distance <= reach).then_some((index, distance))
+        })
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+        .map(|(index, _)| index)
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{graph_view, layout};
+    use gpui::{Bounds, point, px, size};
+
+    use super::{GraphNode, GraphView, QuadTree, graph_view, layout, node_at};
     use crate::editor::link_index::LinkIndex;
 
     fn index() -> LinkIndex {
@@ -704,5 +943,57 @@ mod tests {
             let spread = values[linked * 9 / 10] - values[linked / 10];
             assert!(spread > 0.4, "spread {spread}");
         }
+    }
+
+    #[test]
+    fn barnes_hut_repulsion_is_close_to_the_exact_sum() {
+        // A deterministic scatter of 300 points.
+        let positions = (0..300)
+            .map(|i| {
+                let i = i as f32;
+                ((i * 0.618_034).fract(), (i * 0.414_214).fract())
+            })
+            .collect::<Vec<_>>();
+        let tree = QuadTree::new(&positions);
+        let mut pending = Vec::new();
+        for node in [0, 77, 299] {
+            let (mut exact_x, mut exact_y) = (0.0_f32, 0.0_f32);
+            for (other, &(x, y)) in positions.iter().enumerate() {
+                if other == node {
+                    continue;
+                }
+                let dx = positions[node].0 - x;
+                let dy = positions[node].1 - y;
+                let distance = (dx * dx + dy * dy).sqrt().max(0.001);
+                exact_x += dx / distance / distance;
+                exact_y += dy / distance / distance;
+            }
+            let (x, y) = tree.repulsion(node, positions[node], 1.0, &mut pending);
+            let error = ((x - exact_x).powi(2) + (y - exact_y).powi(2)).sqrt();
+            let size = (exact_x * exact_x + exact_y * exact_y).sqrt();
+            assert!(
+                error < 0.15 * size.max(1.0),
+                "{node}: {x},{y} vs {exact_x},{exact_y}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_node_under_the_mouse_is_found() {
+        let node = |name: &str| GraphNode {
+            path: format!("/v/{name}.md").into(),
+            name: name.into(),
+            degree: 0,
+        };
+        let view = GraphView {
+            nodes: vec![node("A"), node("B")],
+            edges: Vec::new(),
+            positions: vec![(0.0, 0.0), (1.0, 1.0)],
+        };
+        // 36 px padding on each side of a 272 px square: 0..1 maps to 36..236.
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(272.0), px(272.0)));
+        assert_eq!(node_at(&view, bounds, point(px(37.0), px(35.0))), Some(0));
+        assert_eq!(node_at(&view, bounds, point(px(236.0), px(238.0))), Some(1));
+        assert_eq!(node_at(&view, bounds, point(px(136.0), px(136.0))), None);
     }
 }
