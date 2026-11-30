@@ -40,8 +40,15 @@ pub(crate) struct GraphView {
 }
 
 /// The notes and links to draw: all notes, or those within
-/// [`LOCAL_DEPTH`] links of `center`.
-pub(crate) fn graph_view(index: &LinkIndex, center: Option<&PathBuf>, local: bool) -> GraphView {
+/// [`LOCAL_DEPTH`] links of `center`. When they are those of `previous`,
+/// its layout is kept (`previous` itself is returned): reading the notes
+/// again every few seconds neither moves the nodes nor costs a layout.
+pub(crate) fn graph_view(
+    index: &LinkIndex,
+    center: Option<&PathBuf>,
+    local: bool,
+    previous: Option<&Arc<GraphView>>,
+) -> Arc<GraphView> {
     let mut files = index.targets().files().cloned().collect::<Vec<_>>();
     files.sort();
     let mut neighbors = HashMap::<PathBuf, HashSet<PathBuf>>::new();
@@ -125,12 +132,18 @@ pub(crate) fn graph_view(index: &LinkIndex, center: Option<&PathBuf>, local: boo
             degree: degree(path),
         })
         .collect::<Vec<_>>();
+    if let Some(previous) = previous
+        && previous.nodes == nodes
+        && previous.edges == edges
+    {
+        return previous.clone();
+    }
     let positions = layout(nodes.len(), &edges);
-    GraphView {
+    Arc::new(GraphView {
         nodes,
         edges,
         positions,
-    }
+    })
 }
 
 /// Pull towards the middle, times the node spacing `k`. The repulsion of
@@ -386,6 +399,11 @@ pub(crate) struct GraphState {
     hovered: Option<usize>,
     /// Where the graph was painted last, to find the node under the mouse.
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Zoom and pan of the view.
+    camera: Camera,
+    /// Mouse position and camera offset where a pan by dragging began, and
+    /// whether the mouse has moved since (then the release is no click).
+    pan: Option<(Point<Pixels>, (f32, f32), bool)>,
     /// Holds the keyboard focus while the graph is open (see `on_show_graph`).
     pub(super) focus: FocusHandle,
     _task: Option<Task<()>>,
@@ -413,6 +431,8 @@ impl Editor {
             view: None,
             hovered: None,
             canvas_bounds: Rc::default(),
+            camera: Camera::default(),
+            pan: None,
             focus,
             _task: None,
         });
@@ -438,6 +458,7 @@ impl Editor {
         {
             graph.local = local;
             graph.hovered = None;
+            graph.camera = Camera::default();
             cx.notify();
         }
     }
@@ -472,15 +493,22 @@ impl Editor {
         }
         graph.source = Some((index.clone(), center.clone(), graph.local));
         let local = graph.local;
+        let previous = graph.view.clone();
         let build = cx
             .background_executor()
-            .spawn(async move { graph_view(&index, center.as_ref(), local) });
+            .spawn(async move { graph_view(&index, center.as_ref(), local, previous.as_ref()) });
         graph._task = Some(cx.spawn(async move |this, cx| {
             let view = build.await;
             let _ = this.update(cx, |editor, cx| {
-                if let Some(graph) = editor.graph.as_mut() {
-                    graph.view = Some(Arc::new(view));
+                if let Some(graph) = editor.graph.as_mut()
+                    && !graph
+                        .view
+                        .as_ref()
+                        .is_some_and(|known| Arc::ptr_eq(known, &view))
+                {
+                    graph.view = Some(view);
                     graph.hovered = None;
+                    graph.camera = Camera::default();
                     cx.notify();
                 }
             });
@@ -646,10 +674,10 @@ impl Editor {
             .nodes
             .iter()
             .position(|node| current.as_ref() == Some(&node.path));
-        let canvas_bounds = self
+        let (canvas_bounds, camera) = self
             .graph
             .as_ref()
-            .map(|graph| graph.canvas_bounds.clone())
+            .map(|graph| (graph.canvas_bounds.clone(), graph.camera))
             .unwrap_or_default();
 
         // Edges and dots are painted in one element: thousands of nodes stay
@@ -673,18 +701,22 @@ impl Editor {
                         if touches != lit {
                             continue;
                         }
-                        builder.move_to(graph_point(bounds, view.positions[left]));
-                        builder.line_to(graph_point(bounds, view.positions[right]));
+                        builder.move_to(graph_point(bounds, camera.apply(view.positions[left])));
+                        builder.line_to(graph_point(bounds, camera.apply(view.positions[right])));
                         any = true;
                     }
                     if any && let Ok(path) = builder.build() {
                         window.paint_path(path, color);
                     }
                 }
-                let scale = dot_scale(view.nodes.len());
+                let scale = dot_scale(view.nodes.len(), camera.zoom);
                 for (index, node) in view.nodes.iter().enumerate() {
+                    let at = camera.apply(view.positions[index]);
+                    if !camera_shows(at) {
+                        continue;
+                    }
                     let size = dot_size(node.degree, scale);
-                    let centre = graph_point(bounds, view.positions[index]);
+                    let centre = graph_point(bounds, at);
                     let is_current = current_node == Some(index);
                     let lit = hovered == Some(index) || paint_linked.contains(&index);
                     if is_current {
@@ -712,12 +744,16 @@ impl Editor {
         let mut by_degree = (0..view.nodes.len()).collect::<Vec<_>>();
         by_degree.sort_by(|left, right| view.nodes[*right].degree.cmp(&view.nodes[*left].degree));
         let labelled = by_degree.into_iter().take(15).collect::<HashSet<_>>();
-        let all_labels = view.nodes.len() <= ALL_LABELS_UP_TO;
-        let scale = dot_scale(view.nodes.len());
-        let labels = view
-            .nodes
+        // Zoomed in far enough that few notes are in view, every one of
+        // them gets its label.
+        let visible = (0..view.nodes.len())
+            .filter(|&index| camera_shows(camera.apply(view.positions[index])))
+            .collect::<Vec<_>>();
+        let all_labels = visible.len() <= ALL_LABELS_UP_TO;
+        let scale = dot_scale(view.nodes.len(), camera.zoom);
+        let labels = visible
             .iter()
-            .enumerate()
+            .map(|&index| (index, &view.nodes[index]))
             .filter(|(index, _)| {
                 all_labels
                     || current_node == Some(*index)
@@ -727,7 +763,7 @@ impl Editor {
             })
             .map(|(index, node)| {
                 let size = dot_size(node.degree, scale);
-                let (x, y) = view.positions[index];
+                let (x, y) = camera.apply(view.positions[index]);
                 let lit = current_node == Some(index)
                     || hovered == Some(index)
                     || linked.contains(&index);
@@ -758,19 +794,70 @@ impl Editor {
 
         let hover_view = view.clone();
         let hover_bounds = canvas_bounds.clone();
+        let wheel_bounds = canvas_bounds.clone();
+        let pinch_bounds = canvas_bounds.clone();
+        let panning = self
+            .graph
+            .as_ref()
+            .is_some_and(|graph| graph.pan.is_some_and(|(_, _, moved)| moved));
         div()
             .id("graph-canvas")
             .flex_1()
             .relative()
             .overflow_hidden()
             .when(hovered.is_some(), |canvas| canvas.cursor_pointer())
+            .when(panning, |canvas| canvas.cursor_grabbing())
+            .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
+                let delta = event.delta.pixel_delta(px(20.0));
+                // Up (or two fingers away) zooms in, as in Obsidian.
+                let factor = (f32::from(delta.y) * 0.004).exp();
+                this.zoom_graph(wheel_bounds.get(), event.position, factor, cx);
+            }))
+            .on_pinch(cx.listener(move |this, event: &PinchEvent, _, cx| {
+                this.zoom_graph(pinch_bounds.get(), event.position, 1.0 + event.delta, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    if let Some(graph) = this.graph.as_mut()
+                        && graph.hovered.is_none()
+                    {
+                        graph.pan = Some((event.position, graph.camera.offset, false));
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if let Some(graph) = this.graph.as_mut()
+                        && graph.pan.take().is_some_and(|(_, _, moved)| moved)
+                    {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let Some(graph) = this.graph.as_mut() else {
+                    return;
+                };
+                if let Some((start, offset, moved)) = graph.pan.as_mut()
+                    && event.dragging()
+                    && let Some(bounds) = hover_bounds.get()
+                {
+                    let (width, height) = graph_area(bounds);
+                    let dx = f32::from(event.position.x - start.x);
+                    let dy = f32::from(event.position.y - start.y);
+                    *moved |= dx.abs() + dy.abs() > 3.0;
+                    if *moved {
+                        graph.camera.offset = (offset.0 + dx / width, offset.1 + dy / height);
+                        cx.notify();
+                    }
+                    return;
+                }
                 let next = hover_bounds
                     .get()
-                    .and_then(|bounds| node_at(&hover_view, bounds, event.position));
-                if let Some(graph) = this.graph.as_mut()
-                    && graph.hovered != next
-                {
+                    .and_then(|bounds| node_at(&hover_view, bounds, graph.camera, event.position));
+                if graph.hovered != next {
                     graph.hovered = next;
                     cx.notify();
                 }
@@ -803,23 +890,115 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// Zooms the graph by `factor`, keeping the point under `position` in
+    /// place.
+    fn zoom_graph(
+        &mut self,
+        bounds: Option<Bounds<Pixels>>,
+        position: Point<Pixels>,
+        factor: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(graph), Some(bounds)) = (self.graph.as_mut(), bounds) else {
+            return;
+        };
+        let camera = graph.camera.zoomed_at(graph_unit(bounds, position), factor);
+        if camera != graph.camera {
+            graph.camera = camera;
+            graph.hovered = None;
+            cx.notify();
+        }
+    }
+}
+
+/// Zoom and pan of the graph: maps layout positions (0..1) to view
+/// positions (0..1 is the visible area).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Camera {
+    zoom: f32,
+    offset: (f32, f32),
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            offset: (0.0, 0.0),
+        }
+    }
+}
+
+impl Camera {
+    const MIN_ZOOM: f32 = 0.5;
+    const MAX_ZOOM: f32 = 40.0;
+
+    fn apply(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        (
+            (x - 0.5) * self.zoom + 0.5 + self.offset.0,
+            (y - 0.5) * self.zoom + 0.5 + self.offset.1,
+        )
+    }
+
+    /// Zoomed by `factor` with the view point `anchor` staying in place.
+    fn zoomed_at(self, anchor: (f32, f32), factor: f32) -> Self {
+        let zoom = (self.zoom * factor).clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+        // The layout point under the anchor, before and after.
+        let under = |value: f32, offset: f32| (value - 0.5 - offset) / self.zoom + 0.5;
+        let (x, y) = (
+            under(anchor.0, self.offset.0),
+            under(anchor.1, self.offset.1),
+        );
+        Self {
+            zoom,
+            offset: (
+                anchor.0 - 0.5 - (x - 0.5) * zoom,
+                anchor.1 - 0.5 - (y - 0.5) * zoom,
+            ),
+        }
+    }
+}
+
+/// Whether a view position is (about) in the visible area.
+fn camera_shows((x, y): (f32, f32)) -> bool {
+    const MARGIN: f32 = 0.1;
+    (-MARGIN..=1.0 + MARGIN).contains(&x) && (-MARGIN..=1.0 + MARGIN).contains(&y)
+}
+
 /// Space around the nodes inside the graph panel.
 const GRAPH_PADDING: f32 = 36.0;
 
-/// Where `position` (0..1 on both axes) lies within `bounds`.
+/// Width and height of the area the view positions 0..1 span.
+fn graph_area(bounds: Bounds<Pixels>) -> (f32, f32) {
+    (
+        f32::from(bounds.size.width - px(GRAPH_PADDING * 2.0)).max(1.0),
+        f32::from(bounds.size.height - px(GRAPH_PADDING * 2.0)).max(1.0),
+    )
+}
+
+/// Where the view position (0..1 on both axes) lies within `bounds`.
 fn graph_point(bounds: Bounds<Pixels>, (x, y): (f32, f32)) -> Point<Pixels> {
-    let width = (bounds.size.width - px(GRAPH_PADDING * 2.0)).max(px(1.0));
-    let height = (bounds.size.height - px(GRAPH_PADDING * 2.0)).max(px(1.0));
+    let (width, height) = graph_area(bounds);
     point(
-        bounds.origin.x + px(GRAPH_PADDING) + width * x,
-        bounds.origin.y + px(GRAPH_PADDING) + height * y,
+        bounds.origin.x + px(GRAPH_PADDING + width * x),
+        bounds.origin.y + px(GRAPH_PADDING + height * y),
+    )
+}
+
+/// The view position of the window point `position`.
+fn graph_unit(bounds: Bounds<Pixels>, position: Point<Pixels>) -> (f32, f32) {
+    let (width, height) = graph_area(bounds);
+    (
+        (f32::from(position.x - bounds.origin.x) - GRAPH_PADDING) / width,
+        (f32::from(position.y - bounds.origin.y) - GRAPH_PADDING) / height,
     )
 }
 
 /// Smaller dots when there are many, so the graph does not turn into one
-/// grey area.
-fn dot_scale(count: usize) -> f32 {
-    (400.0 / count.max(1) as f32).sqrt().clamp(0.45, 1.0)
+/// grey area; zooming in makes them grow again (more slowly than the
+/// distances).
+fn dot_scale(count: usize, zoom: f32) -> f32 {
+    (400.0 / count.max(1) as f32).sqrt().clamp(0.45, 1.0) * zoom.sqrt().clamp(0.7, 3.0)
 }
 
 /// Diameter of a node's dot: better linked notes are bigger.
@@ -836,13 +1015,18 @@ fn dot_bounds(centre: Point<Pixels>, size: f32) -> Bounds<Pixels> {
 
 /// The node under `position`, if any: the nearest one whose dot (with a few
 /// pixels to spare) contains it.
-fn node_at(view: &GraphView, bounds: Bounds<Pixels>, position: Point<Pixels>) -> Option<usize> {
-    let scale = dot_scale(view.nodes.len());
+fn node_at(
+    view: &GraphView,
+    bounds: Bounds<Pixels>,
+    camera: Camera,
+    position: Point<Pixels>,
+) -> Option<usize> {
+    let scale = dot_scale(view.nodes.len(), camera.zoom);
     view.nodes
         .iter()
         .enumerate()
         .filter_map(|(index, node)| {
-            let centre = graph_point(bounds, view.positions[index]);
+            let centre = graph_point(bounds, camera.apply(view.positions[index]));
             let dx = f32::from(position.x - centre.x);
             let dy = f32::from(position.y - centre.y);
             let distance = (dx * dx + dy * dy).sqrt();
@@ -859,7 +1043,7 @@ mod tests {
 
     use gpui::{Bounds, point, px, size};
 
-    use super::{GraphNode, GraphView, QuadTree, graph_view, layout, node_at};
+    use super::{Camera, GraphNode, GraphView, QuadTree, graph_view, layout, node_at};
     use crate::editor::link_index::LinkIndex;
 
     fn index() -> LinkIndex {
@@ -881,7 +1065,7 @@ mod tests {
 
     #[test]
     fn global_graph_has_every_note_and_undirected_edges() {
-        let view = graph_view(&index(), None, false);
+        let view = graph_view(&index(), None, false, None);
         assert_eq!(names(&view), ["A", "B", "C", "D", "E", "Lone"]);
         // A–B is linked both ways but drawn once.
         assert_eq!(view.edges, [(0, 1), (0, 2), (1, 3), (3, 4)]);
@@ -895,7 +1079,7 @@ mod tests {
 
     #[test]
     fn local_graph_reaches_two_links() {
-        let view = graph_view(&index(), Some(&PathBuf::from("/v/C.md")), true);
+        let view = graph_view(&index(), Some(&PathBuf::from("/v/C.md")), true, None);
         // C → A (1) → B (2); D is three links away.
         assert_eq!(names(&view), ["C", "A", "B"]);
         assert_eq!(view.edges, [(0, 1), (1, 2)]);
@@ -992,8 +1176,88 @@ mod tests {
         };
         // 36 px padding on each side of a 272 px square: 0..1 maps to 36..236.
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(272.0), px(272.0)));
-        assert_eq!(node_at(&view, bounds, point(px(37.0), px(35.0))), Some(0));
-        assert_eq!(node_at(&view, bounds, point(px(236.0), px(238.0))), Some(1));
-        assert_eq!(node_at(&view, bounds, point(px(136.0), px(136.0))), None);
+        assert_eq!(
+            node_at(&view, bounds, Camera::default(), point(px(37.0), px(35.0))),
+            Some(0)
+        );
+        assert_eq!(
+            node_at(
+                &view,
+                bounds,
+                Camera::default(),
+                point(px(236.0), px(238.0))
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            node_at(
+                &view,
+                bounds,
+                Camera::default(),
+                point(px(136.0), px(136.0))
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_mouse_in_place() {
+        let camera = Camera::default();
+        let anchor = (0.8, 0.3);
+        let zoomed = camera.zoomed_at(anchor, 4.0);
+        // The layout point that was under the anchor still is.
+        let before = (0.8, 0.3);
+        let after = zoomed.apply(before);
+        assert!((after.0 - anchor.0).abs() < 1e-5 && (after.1 - anchor.1).abs() < 1e-5);
+        // Other points move away from the anchor.
+        let far = zoomed.apply((0.5, 0.5));
+        assert!((far.0 - anchor.0).abs() > (0.5_f32 - anchor.0).abs());
+        // Zoom stays within its limits.
+        assert_eq!(camera.zoomed_at(anchor, 1000.0).zoom, Camera::MAX_ZOOM);
+        assert_eq!(camera.zoomed_at(anchor, 0.0001).zoom, Camera::MIN_ZOOM);
+    }
+
+    #[test]
+    fn a_zoomed_view_finds_the_node_under_the_mouse() {
+        let node = |name: &str| GraphNode {
+            path: format!("/v/{name}.md").into(),
+            name: name.into(),
+            degree: 0,
+        };
+        let view = GraphView {
+            nodes: vec![node("A"), node("B")],
+            edges: Vec::new(),
+            positions: vec![(0.5, 0.5), (0.55, 0.5)],
+        };
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(272.0), px(272.0)));
+        // Unzoomed, the two dots are 10 px apart; zoomed 10x they are 100 px.
+        let camera = Camera::default().zoomed_at((0.5, 0.5), 10.0);
+        assert_eq!(
+            node_at(&view, bounds, camera, point(px(136.0), px(136.0))),
+            Some(0)
+        );
+        assert_eq!(
+            node_at(&view, bounds, camera, point(px(236.0), px(136.0))),
+            Some(1)
+        );
+        assert_eq!(
+            node_at(&view, bounds, camera, point(px(186.0), px(136.0))),
+            None
+        );
+    }
+
+    #[test]
+    fn reading_the_same_notes_again_keeps_the_layout() {
+        let first = graph_view(&index(), None, false, None);
+        let again = graph_view(&index(), None, false, Some(&first));
+        assert!(std::sync::Arc::ptr_eq(&first, &again));
+        // Another selection of notes is laid out anew.
+        let local = graph_view(
+            &index(),
+            Some(&PathBuf::from("/v/C.md")),
+            true,
+            Some(&first),
+        );
+        assert!(!std::sync::Arc::ptr_eq(&first, &local));
     }
 }
