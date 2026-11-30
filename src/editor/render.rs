@@ -1603,6 +1603,30 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// Unfolds every folded callout that hides the active block, so the
+    /// caret (moved there by the keyboard, a search hit or a link) stays in
+    /// view.
+    fn unfold_callouts_around_active_block(&mut self, cx: &mut Context<Self>) {
+        let Some(mut current) = self.active_entity_id else {
+            return;
+        };
+        while let Some(parent) = self
+            .document
+            .find_block_location(current)
+            .and_then(|location| location.parent)
+        {
+            if parent.read(cx).callout_collapsed {
+                parent.update(cx, |parent, cx| {
+                    parent.callout_collapsed = false;
+                    cx.notify();
+                });
+            }
+            current = parent.entity_id();
+        }
+    }
+}
+
 impl Render for Editor {
     /// Synchronizes deferred window work and renders the editor and overlays.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1622,6 +1646,7 @@ impl Render for Editor {
             .map_or(1.0, |themes| themes.zoom());
         window.set_rem_size(px(16.0 * zoom));
         self.apply_pending_focus(window, cx);
+        self.unfold_callouts_around_active_block(cx);
         self.apply_pending_scroll_into_view(window, cx);
         self.last_selection_snapshot = self.capture_source_selection_snapshot(cx);
         self.sync_pending_save(window, cx);
@@ -1810,6 +1835,21 @@ impl Render for Editor {
                     group_children.push(row.into_any_element());
                     previous_callout_row = Some(row_spacing);
                     group_end += 1;
+                    // A folded callout shows its header only: skip every
+                    // row below it, nested callouts included.
+                    if group_end == index + 1
+                        && row_spacing.is_callout_header
+                        && entity.read(cx).callout_collapsed
+                    {
+                        group_end = self
+                            .document
+                            .last_visible_descendant(entity.entity_id())
+                            .and_then(|last| {
+                                self.document.visible_index_for_entity_id(last.entity_id())
+                            })
+                            .map_or(group_end, |last| last + 1);
+                        break;
+                    }
                 }
 
                 let (accent, background) = callout_colors(callout_variant, &theme);

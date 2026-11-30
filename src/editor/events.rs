@@ -1536,7 +1536,7 @@ impl Editor {
             return None;
         }
 
-        let Some((variant, title)) =
+        let Some((variant, fold, title)) =
             crate::components::CalloutVariant::parse_header_line(&title_markdown)
         else {
             return None;
@@ -1544,6 +1544,7 @@ impl Editor {
 
         block.update(cx, |block, cx| {
             block.record.kind = BlockKind::Callout(variant);
+            block.record.callout_fold = fold;
             block
                 .record
                 .set_title(InlineTextTree::from_markdown(&title));
@@ -1576,7 +1577,10 @@ impl Editor {
             };
             let block_ref = block.read(cx);
             (
-                variant.header_markdown(&parent_ref.record.title.serialize_markdown()),
+                variant.header_markdown(
+                    parent_ref.record.callout_fold,
+                    &parent_ref.record.title.serialize_markdown(),
+                ),
                 parent_ref.children.len() == 1,
                 block_ref.kind() == BlockKind::Paragraph
                     && block_ref.display_text().is_empty()
@@ -1804,6 +1808,7 @@ impl Editor {
                 self.finalize_pending_undo_capture(cx);
                 cx.notify();
             }
+            BlockEvent::CalloutFoldToggled => cx.notify(),
             BlockEvent::RequestCalloutBreak => {
                 let Some((parent, insert_index)) =
                     self.callout_break_insertion_target(block.entity_id(), cx)

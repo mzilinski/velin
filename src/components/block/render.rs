@@ -2938,6 +2938,29 @@ impl Render for Block {
                             .child(variant.icon()),
                     )
                     .child(header_text)
+                    .when(self.record.callout_fold.is_some(), |header| {
+                        // Foldable (`[!type]+` / `[!type]-`): a chevron
+                        // folds and unfolds the body, like in Obsidian.
+                        header.child(
+                            div()
+                                .id("callout-fold")
+                                .flex_shrink_0()
+                                .px(px(4.0))
+                                .cursor_pointer()
+                                .text_size(px(t.text_size * 0.75))
+                                .text_color(accent)
+                                .child(if self.callout_collapsed { "▶" } else { "▼" })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.callout_collapsed = !this.callout_collapsed;
+                                        cx.emit(BlockEvent::CalloutFoldToggled);
+                                        cx.notify();
+                                    }),
+                                ),
+                        )
+                    })
                     .into_any_element()
             }
             BlockKind::FootnoteDefinition => {

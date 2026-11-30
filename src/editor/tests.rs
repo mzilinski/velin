@@ -535,6 +535,45 @@ async fn ctrl_s_saves_rendered_mode_edit_to_existing_file(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn folded_callouts_keep_their_marker_and_unfold_for_the_caret(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let source = "> [!tip]- Eingeklappt\n> Versteckter Inhalt.\n\n> [!note]+ Offen\n> Sichtbar.\n";
+    let (editor, cx) =
+        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, source.to_string(), None));
+    redraw(cx);
+    // The fold markers survive a save, and are not part of the titles.
+    let saved = editor.read_with(cx, |editor, cx| editor.document.markdown_text(cx));
+    assert!(saved.contains("]- Eingeklappt"), "{saved}");
+    assert!(saved.contains("]+ Offen"), "{saved}");
+    let headers = editor.read_with(cx, |editor, cx| {
+        editor
+            .document
+            .visible_blocks()
+            .iter()
+            .filter(|visible| visible.entity.read(cx).kind().is_callout())
+            .map(|visible| visible.entity.clone())
+            .collect::<Vec<_>>()
+    });
+    let (folded, open) = (headers[0].clone(), headers[1].clone());
+    folded.read_with(cx, |block, _| {
+        assert!(block.callout_collapsed);
+        assert_eq!(block.record.title.visible_text(), "Eingeklappt");
+    });
+    open.read_with(cx, |block, _| assert!(!block.callout_collapsed));
+
+    // Moving the caret into the folded body unfolds it.
+    let body = folded.read_with(cx, |block, _| block.children[0].entity_id());
+    editor.update(cx, |editor, _cx| editor.focus_block(body));
+    redraw(cx);
+    folded.read_with(cx, |block, _| assert!(!block.callout_collapsed));
+    // Folding is a view change only: the Markdown stays the same.
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.document.markdown_text(cx)),
+        saved
+    );
+}
+
+#[gpui::test]
 async fn graph_takes_the_focus_from_the_document_and_gives_it_back(cx: &mut TestAppContext) {
     init_editor_test_app(cx);
     let (editor, cx) =

@@ -149,7 +149,10 @@ impl Block {
         let BlockKind::Callout(variant) = self.kind() else {
             return false;
         };
-        let header_markdown = variant.header_markdown(&self.record.title.serialize_markdown());
+        let header_markdown = variant.header_markdown(
+            self.record.callout_fold.take(),
+            &self.record.title.serialize_markdown(),
+        );
         self.record.kind = BlockKind::Quote;
         self.record
             .set_title(InlineTextTree::from_markdown(&header_markdown));

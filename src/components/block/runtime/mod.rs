@@ -172,6 +172,9 @@ pub struct Block {
     pub(crate) callout_anchor: Option<uuid::Uuid>,
     /// Presentation variant of the surrounding callout.
     pub(crate) callout_variant: Option<CalloutVariant>,
+    /// Whether this foldable callout header hides its body (view state; a
+    /// `-` fold marker starts it folded).
+    pub(crate) callout_collapsed: bool,
     /// Identity of the containing footnote definition.
     pub(crate) footnote_anchor: Option<uuid::Uuid>,
     /// Whether this block is directly inside a list item.
@@ -299,6 +302,8 @@ impl Block {
     pub fn with_record(cx: &mut Context<Self>, record: BlockRecord) -> Self {
         let edit_mode = EditMode::for_kind(&record.kind);
         let render_cache = record.title.render_cache();
+        let callout_collapsed =
+            record.callout_fold == Some(crate::components::CalloutFold::Collapsed);
         let mut block = Self {
             record,
             render_cache,
@@ -330,6 +335,7 @@ impl Block {
             callout_depth: 0,
             callout_anchor: None,
             callout_variant: None,
+            callout_collapsed,
             footnote_anchor: None,
             parent_is_list_item: false,
             list_ordinal: None,

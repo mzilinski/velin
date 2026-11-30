@@ -15,6 +15,26 @@ use crate::components::markdown::image::parse_standalone_image;
 use crate::components::markdown::inline::InlineTextTree;
 use crate::components::{TableAxisKind, TableData};
 
+/// Obsidian's fold marker right after a callout type: `[!tip]-` starts
+/// collapsed, `[!tip]+` starts open; both can be folded by the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalloutFold {
+    /// `+`: foldable, open at first.
+    Open,
+    /// `-`: foldable, collapsed at first.
+    Collapsed,
+}
+
+impl CalloutFold {
+    /// The marker written after `]`.
+    pub fn marker(self) -> &'static str {
+        match self {
+            Self::Open => "+",
+            Self::Collapsed => "-",
+        }
+    }
+}
+
 /// Supported callout variants parsed from `[!TYPE]` quote headers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalloutVariant {
@@ -64,8 +84,9 @@ impl CalloutVariant {
         }
     }
 
-    /// Parses a `[!TYPE]` header and returns its variant and remaining title.
-    pub fn parse_header_line(line: &str) -> Option<(Self, String)> {
+    /// Parses a `[!TYPE]` header (with an optional `+`/`-` fold marker) and
+    /// returns its variant, fold marker and remaining title.
+    pub fn parse_header_line(line: &str) -> Option<(Self, Option<CalloutFold>, String)> {
         let trimmed = line.trim_start();
         let rest = trimmed.strip_prefix("[!")?;
         let marker_end = rest.find(']')?;
@@ -78,16 +99,23 @@ impl CalloutVariant {
             "CAUTION" => Self::Caution,
             _ => return None,
         };
-        let title = rest[marker_end + 1..].trim_start().to_string();
-        Some((variant, title))
+        let after = &rest[marker_end + 1..];
+        let (fold, after) = match after.chars().next() {
+            Some('+') => (Some(CalloutFold::Open), &after[1..]),
+            Some('-') => (Some(CalloutFold::Collapsed), &after[1..]),
+            _ => (None, after),
+        };
+        let title = after.trim_start().to_string();
+        Some((variant, fold, title))
     }
 
     /// Formats a callout header, omitting the separating space for an empty title.
-    pub fn header_markdown(self, title_markdown: &str) -> String {
+    pub fn header_markdown(self, fold: Option<CalloutFold>, title_markdown: &str) -> String {
+        let fold = fold.map_or("", CalloutFold::marker);
         if title_markdown.trim().is_empty() {
-            format!("[!{}]", self.marker())
+            format!("[!{}]{fold}", self.marker())
         } else {
-            format!("[!{}] {}", self.marker(), title_markdown)
+            format!("[!{}]{fold} {}", self.marker(), title_markdown)
         }
     }
 
@@ -557,6 +585,8 @@ pub struct BlockRecord {
     pub content: Vec<Uuid>,
     /// Current preserved source for opaque Markdown block kinds.
     pub raw_fallback: Option<String>,
+    /// Fold marker of a callout header (`[!tip]-` / `[!tip]+`).
+    pub callout_fold: Option<CalloutFold>,
 }
 
 impl BlockRecord {
@@ -571,6 +601,7 @@ impl BlockRecord {
             parent: None,
             content: Vec::new(),
             raw_fallback: None,
+            callout_fold: None,
         };
         record.sync_raw_fallback();
         record
@@ -716,7 +747,7 @@ impl BlockRecord {
             ),
             BlockKind::Callout(variant) => format!(
                 "{indentation}> {}",
-                variant.header_markdown(&title_markdown)
+                variant.header_markdown(self.callout_fold, &title_markdown)
             ),
             BlockKind::FootnoteDefinition => {
                 format!("{indentation}[^{}]: ", self.title.visible_text())
@@ -848,6 +879,8 @@ pub enum BlockEvent {
     /// The user pressed Enter on a callout header; the editor should ensure
     /// the callout owns a body entry and move focus into it.
     RequestEnterCalloutBody,
+    /// A foldable callout was folded or unfolded (view only, not an edit).
+    CalloutFoldToggled,
     /// The user requested a quote-group break at the current quote depth.
     /// The editor should insert a new empty quote group at the current depth,
     /// with whatever separator structure is required by Markdown at that level.
@@ -1273,5 +1306,39 @@ mod tests {
             InlineTextTree::plain("todo"),
         );
         assert_eq!(record.markdown_line(0, None), "- [ ] todo");
+    }
+}
+
+#[cfg(test)]
+mod callout_fold_tests {
+    use super::{CalloutFold, CalloutVariant};
+
+    #[test]
+    fn fold_markers_are_parsed_and_written_back() {
+        assert_eq!(
+            CalloutVariant::parse_header_line("[!tip]- Eingeklappt"),
+            Some((
+                CalloutVariant::Tip,
+                Some(CalloutFold::Collapsed),
+                "Eingeklappt".to_string()
+            ))
+        );
+        assert_eq!(
+            CalloutVariant::parse_header_line("[!NOTE]+"),
+            Some((CalloutVariant::Note, Some(CalloutFold::Open), String::new()))
+        );
+        assert_eq!(
+            CalloutVariant::parse_header_line("[!warning] - kein Klappzeichen"),
+            Some((
+                CalloutVariant::Warning,
+                None,
+                "- kein Klappzeichen".to_string()
+            ))
+        );
+        assert_eq!(
+            CalloutVariant::Tip.header_markdown(Some(CalloutFold::Collapsed), "Titel"),
+            "[!TIP]- Titel"
+        );
+        assert_eq!(CalloutVariant::Note.header_markdown(None, ""), "[!NOTE]");
     }
 }
