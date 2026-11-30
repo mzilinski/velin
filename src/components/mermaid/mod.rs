@@ -175,7 +175,7 @@ const PIE_COLORS_LIGHT: [&str; 12] = [
 
 /// Bumped when Velin changes rendered SVGs itself, so cached diagrams from
 /// an older Velin are rendered again.
-const RENDER_REVISION: u32 = 2;
+const RENDER_REVISION: u32 = 3;
 
 /// ER relationship ends as the renderer draws them, and as Velin redraws them.
 ///
@@ -1282,5 +1282,46 @@ mod tests {
     fn er_symbol_fix_leaves_other_groups_alone() {
         let svg = "<svg><path class=\"edgePath\" d=\"M 0,0 L 10,0\"/><g transform=\"translate(5 5) rotate(0)\"><text>x</text></g></svg>";
         assert_eq!(fix_er_end_symbols(svg), svg);
+    }
+
+    #[test]
+    fn gantt_labels_that_do_not_fit_sit_next_to_their_bar() {
+        // A short task after a long one: its bar is too narrow for the label.
+        let source = "gantt\n    dateFormat YYYY-MM-DD\n    section Umbau\n    Theke :a1, 2026-12-01, 17d\n    section Start\n    Probebetrieb :2026-12-18, 4d";
+        let svg = render_mermaid_raw(source, &dark_palette()).expect("gantt renders");
+        let attr = |tag: &str, name: &str| -> f32 {
+            let start = tag.find(&format!("{name}=\"")).expect(name) + name.len() + 2;
+            tag[start..start + tag[start..].find('"').unwrap()]
+                .parse()
+                .unwrap()
+        };
+        let label = svg.find(">Probebetrieb<").expect("label");
+        let text = &svg[svg[..label].rfind("<text ").unwrap()..label];
+        let bar = &svg[svg[..label].rfind("<rect ").unwrap()..];
+        // Right of the bar's end, not in a column at the left edge.
+        assert!(attr(text, "x") > attr(bar, "x") + attr(bar, "width"));
+    }
+
+    #[test]
+    fn sequence_self_messages_get_room_for_their_loop() {
+        let source = "sequenceDiagram\n    A->>A: selbst\n    A->>B: weiter";
+        let graph = mermaid_rs_renderer::parse_mermaid(source)
+            .expect("parses")
+            .graph;
+        let layout = mermaid_rs_renderer::compute_layout(
+            &graph,
+            &mermaid_rs_renderer::Theme::modern(),
+            &mermaid_rs_renderer::LayoutConfig::default(),
+        );
+        let loop_bottom = layout.edges[0]
+            .points
+            .iter()
+            .map(|point| point.1)
+            .fold(f32::MIN, f32::max);
+        let next = layout.edges[1].points[0].1;
+        assert!(
+            next > loop_bottom,
+            "next message at {next}, loop to {loop_bottom}"
+        );
     }
 }
