@@ -5,7 +5,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -114,10 +114,50 @@ fn millis_since(origin: Instant) -> u64 {
     origin.elapsed().as_millis() as u64
 }
 
+/// What the watchdog reports about the UI thread.
+#[derive(Debug, PartialEq)]
+enum WatchEvent {
+    /// No heartbeat for `age` ms.
+    Stalled { age: u64 },
+    /// Beating again after about `after` ms.
+    Freed { after: u64 },
+}
+
+/// The watchdog's view of the heartbeat. A stall that starts while Velin is
+/// in the background is not reported: macOS (App Nap) then delays Velin's
+/// timers on purpose, so a late heartbeat there is no hang.
+#[derive(Debug, Default)]
+struct Watch {
+    /// Last beat before the current stall, and whether it is reported.
+    stalled_since: Option<(u64, bool)>,
+}
+
+impl Watch {
+    /// `now` and `beat` in ms since start; `active` is whether Velin was the
+    /// active app at the last beat.
+    fn check(&mut self, now: u64, beat: u64, active: bool) -> Option<WatchEvent> {
+        let age = now.saturating_sub(beat);
+        match self.stalled_since {
+            None if age >= STALL_THRESHOLD.as_millis() as u64 => {
+                self.stalled_since = Some((beat, active));
+                active.then_some(WatchEvent::Stalled { age })
+            }
+            Some((since, reported)) if beat > since => {
+                self.stalled_since = None;
+                reported.then(|| WatchEvent::Freed {
+                    after: beat.saturating_sub(since),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Starts the heartbeat on the UI thread and the watchdog thread that logs
 /// every stall of it.
 pub(crate) fn start(cx: &mut App) {
     static HEARTBEAT_AT: AtomicU64 = AtomicU64::new(0);
+    static ACTIVE: AtomicBool = AtomicBool::new(true);
     let origin = Instant::now();
     note(format!(
         "--- Velin {} gestartet (Protokoll: {}) ---",
@@ -128,8 +168,11 @@ pub(crate) fn start(cx: &mut App) {
     ));
 
     let timer = cx.background_executor().clone();
-    cx.spawn(async move |_cx| {
+    cx.spawn(async move |cx| {
         loop {
+            // A window of Velin has the focus only while it is the active app.
+            let active = cx.update(|cx| cx.active_window().is_some());
+            ACTIVE.store(active, Ordering::Relaxed);
             HEARTBEAT_AT.store(millis_since(origin), Ordering::Relaxed);
             timer.timer(HEARTBEAT).await;
         }
@@ -139,36 +182,62 @@ pub(crate) fn start(cx: &mut App) {
     let _ = std::thread::Builder::new()
         .name("velin-watchdog".into())
         .spawn(move || {
-            let mut stalled_since: Option<u64> = None;
+            let mut watch = Watch::default();
             loop {
                 std::thread::sleep(HEARTBEAT);
-                let now = millis_since(origin);
-                let beat = HEARTBEAT_AT.load(Ordering::Relaxed);
-                let age = now.saturating_sub(beat);
-                match stalled_since {
-                    None if age >= STALL_THRESHOLD.as_millis() as u64 => {
-                        stalled_since = Some(beat);
-                        let step = log()
-                            .lock()
-                            .map(|log| log.last_step.clone())
-                            .unwrap_or_default();
-                        note(format!(
-                            "!! UI-Thread hängt (seit {age} ms), Schritt: {step}"
-                        ));
+                let event = watch.check(
+                    millis_since(origin),
+                    HEARTBEAT_AT.load(Ordering::Relaxed),
+                    ACTIVE.load(Ordering::Relaxed),
+                );
+                let Some(event) = event else {
+                    continue;
+                };
+                let step = log()
+                    .lock()
+                    .map(|log| log.last_step.clone())
+                    .unwrap_or_default();
+                note(match event {
+                    WatchEvent::Stalled { age } => {
+                        format!("!! UI-Thread hängt (seit {age} ms), Schritt: {step}")
                     }
-                    Some(since) if beat > since => {
-                        stalled_since = None;
-                        let step = log()
-                            .lock()
-                            .map(|log| log.last_step.clone())
-                            .unwrap_or_default();
-                        note(format!(
-                            "!! UI-Thread wieder frei nach ~{} ms (zuletzt: {step})",
-                            beat.saturating_sub(since)
-                        ));
+                    WatchEvent::Freed { after } => {
+                        format!("!! UI-Thread wieder frei nach ~{after} ms (zuletzt: {step})")
                     }
-                    _ => {}
-                }
+                });
             }
         });
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::{Watch, WatchEvent};
+
+    #[test]
+    fn a_stall_in_the_foreground_is_reported_with_its_end() {
+        let mut watch = Watch::default();
+        assert_eq!(watch.check(100, 60, true), None);
+        assert_eq!(
+            watch.check(400, 100, true),
+            Some(WatchEvent::Stalled { age: 300 })
+        );
+        assert_eq!(watch.check(450, 100, true), None);
+        assert_eq!(
+            watch.check(700, 650, true),
+            Some(WatchEvent::Freed { after: 550 })
+        );
+    }
+
+    #[test]
+    fn a_late_heartbeat_in_the_background_is_not_a_stall() {
+        let mut watch = Watch::default();
+        assert_eq!(watch.check(400, 100, false), None);
+        // Still quiet when it ends, even if Velin is active again by then.
+        assert_eq!(watch.check(700, 650, true), None);
+        // The next stall in the foreground is reported again.
+        assert_eq!(
+            watch.check(1000, 700, true),
+            Some(WatchEvent::Stalled { age: 300 })
+        );
+    }
 }
