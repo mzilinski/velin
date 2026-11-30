@@ -261,6 +261,12 @@ pub(crate) fn render_custom_titlebar<T: 'static>(
     .on_click(|event, window, _cx| {
         if event.is_right_click() {
             window.show_window_menu(event.position());
+        } else if cfg!(target_os = "macos") && event.click_count() == 2 {
+            // The transparent titlebar is drawn by Velin, so macOS does not
+            // see the double-click; this does what the system setting
+            // "Double-click a window's title bar to" asks for (zoom by
+            // default).
+            window.titlebar_double_click();
         }
     });
 
