@@ -101,8 +101,12 @@ pub(super) fn collect_articles(root: &Path) -> Vec<Article> {
         .into_iter()
         .take(MAX_ARTICLES)
         .map(|(path, modified)| {
+            let local = super::cloud_files::is_local_or_request(&path);
             let start = std::fs::File::open(&path)
                 .and_then(|file| {
+                    if !local {
+                        return Ok(Vec::new());
+                    }
                     use std::io::Read as _;
                     let mut buffer = Vec::with_capacity(PREVIEW_BYTES);
                     file.take(PREVIEW_BYTES as u64).read_to_end(&mut buffer)?;

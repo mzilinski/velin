@@ -157,7 +157,7 @@ pub(crate) fn find_mentions(index: &LinkIndex, document: &Path, name: &str) -> V
     files.sort();
     let mut mentions = Vec::new();
     for path in files {
-        if path == document {
+        if path == document || !super::cloud_files::is_local_or_request(&path) {
             continue;
         }
         let Ok(bytes) = std::fs::read(&path) else {

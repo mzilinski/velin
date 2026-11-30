@@ -252,6 +252,9 @@ pub(super) fn search_files(root: &Path, matcher: &Regex) -> SearchOutcome {
 }
 
 fn read_searchable(path: &Path) -> Option<String> {
+    if !super::cloud_files::is_local_or_request(path) {
+        return None;
+    }
     let size = std::fs::metadata(path).ok()?.len();
     if size > MAX_FILE_BYTES {
         return None;

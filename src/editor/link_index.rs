@@ -220,6 +220,11 @@ impl LinkIndex {
         let sources = files
             .iter()
             .filter_map(|path| {
+                // An online-only note still counts as a link target; its own
+                // links join once it is downloaded.
+                if !super::cloud_files::is_local_or_request(path) {
+                    return None;
+                }
                 let size = std::fs::metadata(path).ok()?.len();
                 if size > MAX_FILE_BYTES {
                     return None;

@@ -29,6 +29,7 @@ mod autosave;
 mod backlinks;
 mod clipboard_commands;
 mod close;
+mod cloud_files;
 mod context_menu;
 mod context_menu_general;
 mod daily_notes;
