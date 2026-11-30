@@ -1386,16 +1386,26 @@ impl Block {
         }
         let math_size = inline_math_font_size(font_size);
         match render_inline_math_svg(&math.body, color, math_size) {
-            Ok(rendered) => div()
-                .flex()
-                .items_center()
-                .h(px(math_size * 1.65))
-                .child(
-                    img(rendered.path)
-                        .max_h(px(math_size * 1.65))
-                        .object_fit(ObjectFit::Contain),
-                )
-                .into_any_element(),
+            // At its own size: squeezing tall formulas (sums, fractions) to
+            // one line height made them unreadably small. The line grows.
+            Ok(rendered) => match rendered.size() {
+                Some((width, height)) => div()
+                    .flex()
+                    .items_center()
+                    .min_h(px(math_size * 1.3))
+                    .child(img(rendered.path).w(px(width)).h(px(height)))
+                    .into_any_element(),
+                None => div()
+                    .flex()
+                    .items_center()
+                    .h(px(math_size * 1.65))
+                    .child(
+                        img(rendered.path)
+                            .max_h(px(math_size * 1.65))
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    .into_any_element(),
+            },
             Err(_) => self.render_inline_text_segment(
                 &math.source,
                 span,
