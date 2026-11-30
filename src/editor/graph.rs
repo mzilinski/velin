@@ -131,6 +131,14 @@ pub(crate) fn graph_view(index: &LinkIndex, center: Option<&PathBuf>, local: boo
     }
 }
 
+/// Pull towards the middle, times the node spacing `k`. The repulsion of
+/// all other nodes adds up to about `1 / distance` (as `count * k² = 1`), so
+/// an unlinked note settles at `sqrt(k / GRAVITY)` from the middle: near the
+/// crowd in a big graph, apart from the linked notes in a small one. A weak
+/// pull sent unlinked notes far out, and scaling to them squeezed the linked
+/// notes into a small blob.
+const GRAVITY: f32 = 0.4;
+
 /// Fruchterman–Reingold layout, scaled to fill 0..1 on both axes.
 pub(crate) fn layout(count: usize, edges: &[(usize, usize)]) -> Vec<(f32, f32)> {
     if count == 0 {
@@ -148,7 +156,7 @@ pub(crate) fn layout(count: usize, edges: &[(usize, usize)]) -> Vec<(f32, f32)> 
         })
         .collect::<Vec<_>>();
     let k = (1.0 / count as f32).sqrt();
-    let iterations = if count > 200 { 120 } else { 300 };
+    let iterations = 300;
     let mut temperature = 0.1_f32;
     let cooling = temperature / iterations as f32;
     let mut displacement = vec![(0.0_f32, 0.0_f32); count];
@@ -183,8 +191,8 @@ pub(crate) fn layout(count: usize, edges: &[(usize, usize)]) -> Vec<(f32, f32)> 
         for (position, delta) in positions.iter_mut().zip(&displacement) {
             // A pull to the middle keeps unlinked notes from drifting off.
             let delta = (
-                delta.0 - (position.0 - 0.5) * k * 2.0,
-                delta.1 - (position.1 - 0.5) * k * 2.0,
+                delta.0 - (position.0 - 0.5) * GRAVITY / k,
+                delta.1 - (position.1 - 0.5) * GRAVITY / k,
             );
             let length = (delta.0 * delta.0 + delta.1 * delta.1).sqrt().max(0.0001);
             let step = length.min(temperature);
@@ -677,5 +685,24 @@ mod tests {
         assert!(distance(0, 1) < distance(0, 5));
         assert_eq!(layout(1, &[]), [(0.5, 0.5)]);
         assert!(layout(0, &[]).is_empty());
+    }
+
+    #[test]
+    fn unlinked_notes_do_not_squeeze_the_linked_ones() {
+        let linked = 150;
+        let mut edges = (0..linked)
+            .flat_map(|i| [1, 7, 31].map(|step| (i, (i + step) % linked)))
+            .map(|(a, b)| (a.min(b), a.max(b)))
+            .collect::<Vec<_>>();
+        edges.sort();
+        edges.dedup();
+        let positions = layout(linked + 5, &edges);
+        // The middle 80 % of the linked notes spread over most of each axis.
+        for axis in [|p: &(f32, f32)| p.0, |p: &(f32, f32)| p.1] {
+            let mut values = positions[..linked].iter().map(axis).collect::<Vec<_>>();
+            values.sort_by(f32::total_cmp);
+            let spread = values[linked * 9 / 10] - values[linked / 10];
+            assert!(spread > 0.4, "spread {spread}");
+        }
     }
 }
