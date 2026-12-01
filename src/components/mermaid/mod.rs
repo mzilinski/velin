@@ -195,7 +195,7 @@ const PIE_COLORS_LIGHT: [&str; 12] = [
 
 /// Bumped when Velin changes rendered SVGs itself, so cached diagrams from
 /// an older Velin are rendered again.
-const RENDER_REVISION: u32 = 4;
+const RENDER_REVISION: u32 = 5;
 
 /// ER relationship ends as the renderer draws them, and as Velin redraws them.
 ///
@@ -1353,5 +1353,22 @@ mod tests {
         let light = MermaidPalette::from_theme(&Theme::light_theme()).renderer_layout();
         assert_eq!(light.mindmap.section_colors[0], PIE_COLORS_LIGHT[0]);
     }
-}
 
+    #[test]
+    fn er_relationship_lines_leave_room_for_their_end_symbols() {
+        let source = "erDiagram\n    KUNDE ||--o{ BESTELLUNG : gibt";
+        let graph = mermaid_rs_renderer::parse_mermaid(source)
+            .expect("parses")
+            .graph;
+        let layout = mermaid_rs_renderer::compute_layout(
+            &graph,
+            &mermaid_rs_renderer::Theme::modern(),
+            &mermaid_rs_renderer::LayoutConfig::default(),
+        );
+        let points = &layout.edges[0].points;
+        let (start, end) = (points[0], points[points.len() - 1]);
+        let length = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
+        // The label (about 28 px) plus up to 20 px of symbols at each end.
+        assert!(length >= 70.0, "line of {length} px");
+    }
+}
