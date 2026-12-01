@@ -474,7 +474,7 @@ fn about_dialog_body_lines_include_repository_and_star_message() {
         format!("GitHub: {}", super::render::ABOUT_GITHUB_URL)
     );
     assert_eq!(lines[1], "由 Malte Zilinski 开发维护");
-    assert!(lines[2].ends_with("https://github.com/mzilinski/velotype"));
+    assert!(lines[2].ends_with("https://github.com/mzilinski/velin"));
     // The origin of the fork is credited with its license.
     assert!(lines[3].contains("manyougz"), "{}", lines[3]);
     assert!(lines[3].ends_with("https://github.com/manyougz/velotype"));

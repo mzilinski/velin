@@ -24,7 +24,7 @@ use crate::window_chrome::{custom_titlebar_height, render_custom_titlebar};
 
 /// Project URL used by the About dialog and its link action.
 /// This fork's repository.
-pub(crate) const ABOUT_GITHUB_URL: &str = "https://github.com/mzilinski/velotype";
+pub(crate) const ABOUT_GITHUB_URL: &str = "https://github.com/mzilinski/velin";
 /// The original Velin this fork is based on (Apache License 2.0).
 pub(crate) const ABOUT_ORIGIN_URL: &str = "https://github.com/manyougz/velotype";
 

@@ -12,10 +12,10 @@ use semver::Version;
 
 /// Primary update manifest on the project's main branch.
 pub(crate) const GITHUB_CARGO_TOML_URL: &str =
-    "https://raw.githubusercontent.com/mzilinski/velotype/refs/heads/main/Cargo.toml";
+    "https://raw.githubusercontent.com/mzilinski/velin/refs/heads/main/Cargo.toml";
 /// Mirror manifest queried only after the primary request times out.
 pub(crate) const GITEE_CARGO_TOML_URL: &str =
-    "https://raw.giteeusercontent.com/mzilinski/velotype/raw/main/Cargo.toml";
+    "https://raw.giteeusercontent.com/mzilinski/velin/raw/main/Cargo.toml";
 
 /// Maximum time to establish the manifest request's connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -27,7 +27,7 @@ const UPDATE_ACCEPT: &str = "text/plain,application/toml,*/*;q=0.8";
 const UPDATE_USER_AGENT: &str = concat!(
     "Velin/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/mzilinski/velotype)"
+    " (+https://github.com/mzilinski/velin)"
 );
 
 /// Remote endpoint used to retrieve the published Velin manifest.

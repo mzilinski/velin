@@ -87,7 +87,7 @@ fn select_asset(release: Release, version: &str, os: &str, arch: &str) -> Result
     );
     ensure!(
         asset.browser_download_url
-            == format!("https://github.com/mzilinski/velotype/releases/download/{tag}/{name}"),
+            == format!("https://github.com/mzilinski/velin/releases/download/{tag}/{name}"),
         "unexpected release download URL"
     );
     sha256_digest(asset.digest.as_deref())?;
@@ -173,7 +173,7 @@ pub(super) fn prepare(version: &str, cancelled: &AtomicBool) -> Result<PreparedU
     check_cancelled(cancelled)?;
     let response = client
         .get(format!(
-            "https://api.github.com/repos/mzilinski/velotype/releases/tags/v{version}"
+            "https://api.github.com/repos/mzilinski/velin/releases/tags/v{version}"
         ))
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .timeout(Duration::from_secs(10))
@@ -435,7 +435,7 @@ mod tests {
             assets: vec![Asset {
                 name: "velin-v1.2.3-windows-x86_64.zip".into(), size: 10,
                 digest: Some(format!("sha256:{}", "a".repeat(64))),
-                browser_download_url: "https://github.com/mzilinski/velotype/releases/download/v1.2.3/velin-v1.2.3-windows-x86_64.zip".into(),
+                browser_download_url: "https://github.com/mzilinski/velin/releases/download/v1.2.3/velin-v1.2.3-windows-x86_64.zip".into(),
             }],
         }
         };
