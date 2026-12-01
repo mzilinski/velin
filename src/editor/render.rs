@@ -93,12 +93,12 @@ fn rendered_row_top_gap(
 /// Returns border and background colors for a callout variant.
 fn callout_colors(variant: CalloutVariant, theme: &Theme) -> (Hsla, Hsla) {
     let c = &theme.colors;
-    match variant {
+    match variant.color_family() {
         CalloutVariant::Note => (c.callout_note_border, c.callout_note_bg),
         CalloutVariant::Tip => (c.callout_tip_border, c.callout_tip_bg),
         CalloutVariant::Important => (c.callout_important_border, c.callout_important_bg),
         CalloutVariant::Warning => (c.callout_warning_border, c.callout_warning_bg),
-        CalloutVariant::Caution => (c.callout_caution_border, c.callout_caution_bg),
+        _ => (c.callout_caution_border, c.callout_caution_bg),
     }
 }
 

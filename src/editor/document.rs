@@ -1357,13 +1357,14 @@ impl Editor {
         lines: &[String],
     ) -> Option<Entity<super::Block>> {
         if let Some(header_index) = lines.iter().position(|line| !line.trim().is_empty())
-            && let Some((variant, fold, title)) =
+            && let Some((variant, marker, fold, title)) =
                 CalloutVariant::parse_header_line(&lines[header_index])
         {
             return Self::build_native_callout_block(
                 cx,
                 &lines[header_index + 1..],
                 variant,
+                marker,
                 fold,
                 title,
             );
@@ -1599,6 +1600,7 @@ impl Editor {
         cx: &mut Context<Self>,
         lines: &[String],
         variant: CalloutVariant,
+        marker: String,
         fold: Option<crate::components::CalloutFold>,
         title: String,
     ) -> Option<Entity<super::Block>> {
@@ -1747,6 +1749,7 @@ impl Editor {
             InlineTextTree::from_markdown(&title),
         );
         record.callout_fold = fold;
+        record.callout_marker = Some(marker);
         let block = Editor::new_block(cx, record);
         attach_child_blocks(&block, children, cx);
         Some(block)
@@ -2951,9 +2954,10 @@ mod tests {
                 BlockKind::Callout(CalloutVariant::Important)
             );
             assert_eq!(visible[0].entity.read(cx).display_text(), "Optional title");
+            // The type is written back as it was written.
             assert_eq!(
                 editor.document.markdown_text(cx),
-                "> [!IMPORTANT] Optional title"
+                "> [!important] Optional title"
             );
         });
     }
@@ -3047,14 +3051,17 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn unknown_callout_marker_stays_plain_quote(cx: &mut TestAppContext) {
+    async fn unknown_callout_type_is_a_note_and_keeps_its_name(cx: &mut TestAppContext) {
+        // As in Obsidian, an unknown type is shown as a note callout.
         let editor = cx.new(|cx| Editor::from_markdown(cx, "> [!UNKNOWN]".to_string(), None));
 
         editor.update(cx, |editor, cx| {
             let visible = editor.document.visible_blocks();
             assert_eq!(visible.len(), 1);
-            assert_eq!(visible[0].entity.read(cx).kind(), BlockKind::Quote);
-            assert_eq!(visible[0].entity.read(cx).display_text(), "[!UNKNOWN]");
+            assert_eq!(
+                visible[0].entity.read(cx).kind(),
+                BlockKind::Callout(CalloutVariant::Note)
+            );
             assert_eq!(editor.document.markdown_text(cx), "> [!UNKNOWN]");
         });
     }

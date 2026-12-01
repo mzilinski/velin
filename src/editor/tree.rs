@@ -573,6 +573,7 @@ impl DocumentTree {
                 lines.push(format!(
                     "{indentation}> {}",
                     variant.header_markdown(
+                        block_ref.record.callout_marker.as_deref(),
                         block_ref.record.callout_fold,
                         &block_ref.record.title_markdown()
                     )

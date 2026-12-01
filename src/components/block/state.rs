@@ -35,19 +35,41 @@ impl CalloutFold {
     }
 }
 
-/// Supported callout variants parsed from `[!TYPE]` quote headers.
+/// Callout types from `[!TYPE]` quote headers: GitHub's five alerts plus
+/// Obsidian's callout types. Aliases (`[!faq]`, `[!tldr]` …) map to their
+/// type; unknown types are shown as notes, as in Obsidian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalloutVariant {
     /// Informational note callout.
     Note,
-    /// Helpful tip callout.
+    /// Helpful tip callout (`hint`).
     Tip,
     /// High-emphasis important callout.
     Important,
-    /// Warning callout for risky or surprising content.
+    /// Warning callout for risky or surprising content (`attention`).
     Warning,
     /// Caution callout for potentially harmful actions.
     Caution,
+    /// Summary (`summary`, `tldr`).
+    Abstract,
+    /// Information.
+    Info,
+    /// Open task.
+    Todo,
+    /// Success (`check`, `done`).
+    Success,
+    /// Question (`help`, `faq`).
+    Question,
+    /// Failure (`fail`, `missing`).
+    Failure,
+    /// Danger (`error`).
+    Danger,
+    /// Bug.
+    Bug,
+    /// Example.
+    Example,
+    /// Quotation (`cite`).
+    Quote,
 }
 
 impl CalloutVariant {
@@ -59,6 +81,16 @@ impl CalloutVariant {
             Self::Important => "IMPORTANT",
             Self::Warning => "WARNING",
             Self::Caution => "CAUTION",
+            Self::Abstract => "ABSTRACT",
+            Self::Info => "INFO",
+            Self::Todo => "TODO",
+            Self::Success => "SUCCESS",
+            Self::Question => "QUESTION",
+            Self::Failure => "FAILURE",
+            Self::Danger => "DANGER",
+            Self::Bug => "BUG",
+            Self::Example => "EXAMPLE",
+            Self::Quote => "QUOTE",
         }
     }
 
@@ -70,35 +102,87 @@ impl CalloutVariant {
             Self::Important => "Important",
             Self::Warning => "Warning",
             Self::Caution => "Caution",
+            Self::Abstract => "Abstract",
+            Self::Info => "Info",
+            Self::Todo => "Todo",
+            Self::Success => "Success",
+            Self::Question => "Question",
+            Self::Failure => "Failure",
+            Self::Danger => "Danger",
+            Self::Bug => "Bug",
+            Self::Example => "Example",
+            Self::Quote => "Quote",
         }
     }
 
     /// Returns the single-character icon token used by the callout UI.
     pub fn icon(self) -> &'static str {
         match self {
-            Self::Note => "i",
+            Self::Note | Self::Info => "i",
             Self::Tip => "+",
             Self::Important => "*",
             Self::Warning => "!",
-            Self::Caution => "x",
+            Self::Caution | Self::Failure => "x",
+            Self::Abstract => "≡",
+            Self::Todo => "○",
+            Self::Success => "✓",
+            Self::Question => "?",
+            Self::Danger => "⚡",
+            Self::Bug => "#",
+            Self::Example => "•",
+            Self::Quote => "❝",
         }
     }
 
-    /// Parses a `[!TYPE]` header (with an optional `+`/`-` fold marker) and
-    /// returns its variant, fold marker and remaining title.
-    pub fn parse_header_line(line: &str) -> Option<(Self, Option<CalloutFold>, String)> {
+    /// The GitHub alert whose theme colours this type uses.
+    pub fn color_family(self) -> Self {
+        match self {
+            Self::Note | Self::Info | Self::Todo | Self::Quote => Self::Note,
+            Self::Tip | Self::Abstract | Self::Success => Self::Tip,
+            Self::Important | Self::Example => Self::Important,
+            Self::Warning | Self::Question => Self::Warning,
+            Self::Caution | Self::Failure | Self::Danger | Self::Bug => Self::Caution,
+        }
+    }
+
+    /// The type for a marker (any case), `None` for an unknown one.
+    fn from_marker(marker: &str) -> Option<Self> {
+        Some(match marker.to_ascii_uppercase().as_str() {
+            "NOTE" => Self::Note,
+            "TIP" | "HINT" => Self::Tip,
+            "IMPORTANT" => Self::Important,
+            "WARNING" | "ATTENTION" => Self::Warning,
+            "CAUTION" => Self::Caution,
+            "ABSTRACT" | "SUMMARY" | "TLDR" => Self::Abstract,
+            "INFO" => Self::Info,
+            "TODO" => Self::Todo,
+            "SUCCESS" | "CHECK" | "DONE" => Self::Success,
+            "QUESTION" | "HELP" | "FAQ" => Self::Question,
+            "FAILURE" | "FAIL" | "MISSING" => Self::Failure,
+            "DANGER" | "ERROR" => Self::Danger,
+            "BUG" => Self::Bug,
+            "EXAMPLE" => Self::Example,
+            "QUOTE" | "CITE" => Self::Quote,
+            _ => return None,
+        })
+    }
+
+    /// Parses a `[!type]` header (with an optional `+`/`-` fold marker) and
+    /// returns its variant, the type as written, the fold marker and the
+    /// remaining title.
+    pub fn parse_header_line(line: &str) -> Option<(Self, String, Option<CalloutFold>, String)> {
         let trimmed = line.trim_start();
         let rest = trimmed.strip_prefix("[!")?;
         let marker_end = rest.find(']')?;
         let marker = &rest[..marker_end];
-        let variant = match marker.to_ascii_uppercase().as_str() {
-            "NOTE" => Self::Note,
-            "TIP" => Self::Tip,
-            "IMPORTANT" => Self::Important,
-            "WARNING" => Self::Warning,
-            "CAUTION" => Self::Caution,
-            _ => return None,
-        };
+        if marker.is_empty()
+            || !marker
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+        {
+            return None;
+        }
+        let variant = Self::from_marker(marker).unwrap_or(Self::Note);
         let after = &rest[marker_end + 1..];
         let (fold, after) = match after.chars().next() {
             Some('+') => (Some(CalloutFold::Open), &after[1..]),
@@ -106,16 +190,38 @@ impl CalloutVariant {
             _ => (None, after),
         };
         let title = after.trim_start().to_string();
-        Some((variant, fold, title))
+        Some((variant, marker.to_string(), fold, title))
     }
 
-    /// Formats a callout header, omitting the separating space for an empty title.
-    pub fn header_markdown(self, fold: Option<CalloutFold>, title_markdown: &str) -> String {
+    /// Formats a callout header with the type as written (`marker`, else
+    /// the canonical one), omitting the separating space for an empty title.
+    pub fn header_markdown(
+        self,
+        marker: Option<&str>,
+        fold: Option<CalloutFold>,
+        title_markdown: &str,
+    ) -> String {
+        let marker = marker.unwrap_or(self.marker());
         let fold = fold.map_or("", CalloutFold::marker);
         if title_markdown.trim().is_empty() {
-            format!("[!{}]{fold}", self.marker())
+            format!("[!{marker}]{fold}")
         } else {
-            format!("[!{}]{fold} {}", self.marker(), title_markdown)
+            format!("[!{marker}]{fold} {title_markdown}")
+        }
+    }
+
+    /// The label shown for an empty title: the type as written (so an
+    /// unknown `[!recipe]` reads "Recipe"), else the default label.
+    pub fn display_label(self, marker: Option<&str>) -> String {
+        match marker {
+            Some(marker) if Self::from_marker(marker).is_none() => {
+                let mut chars = marker.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default()
+            }
+            _ => self.label().to_string(),
         }
     }
 
@@ -587,6 +693,8 @@ pub struct BlockRecord {
     pub raw_fallback: Option<String>,
     /// Fold marker of a callout header (`[!tip]-` / `[!tip]+`).
     pub callout_fold: Option<CalloutFold>,
+    /// The callout type as written (`faq`, `Note` …), kept on save.
+    pub callout_marker: Option<String>,
 }
 
 impl BlockRecord {
@@ -602,6 +710,7 @@ impl BlockRecord {
             content: Vec::new(),
             raw_fallback: None,
             callout_fold: None,
+            callout_marker: None,
         };
         record.sync_raw_fallback();
         record
@@ -747,7 +856,11 @@ impl BlockRecord {
             ),
             BlockKind::Callout(variant) => format!(
                 "{indentation}> {}",
-                variant.header_markdown(self.callout_fold, &title_markdown)
+                variant.header_markdown(
+                    self.callout_marker.as_deref(),
+                    self.callout_fold,
+                    &title_markdown
+                )
             ),
             BlockKind::FootnoteDefinition => {
                 format!("{indentation}[^{}]: ", self.title.visible_text())
@@ -1319,26 +1432,76 @@ mod callout_fold_tests {
             CalloutVariant::parse_header_line("[!tip]- Eingeklappt"),
             Some((
                 CalloutVariant::Tip,
+                "tip".to_string(),
                 Some(CalloutFold::Collapsed),
                 "Eingeklappt".to_string()
             ))
         );
         assert_eq!(
             CalloutVariant::parse_header_line("[!NOTE]+"),
-            Some((CalloutVariant::Note, Some(CalloutFold::Open), String::new()))
-        );
-        assert_eq!(
-            CalloutVariant::parse_header_line("[!warning] - kein Klappzeichen"),
             Some((
-                CalloutVariant::Warning,
-                None,
-                "- kein Klappzeichen".to_string()
+                CalloutVariant::Note,
+                "NOTE".to_string(),
+                Some(CalloutFold::Open),
+                String::new()
             ))
         );
         assert_eq!(
-            CalloutVariant::Tip.header_markdown(Some(CalloutFold::Collapsed), "Titel"),
+            CalloutVariant::parse_header_line("[!warning] - kein Klappzeichen")
+                .map(|(_, _, fold, title)| (fold, title)),
+            Some((None, "- kein Klappzeichen".to_string()))
+        );
+        assert_eq!(
+            CalloutVariant::Tip.header_markdown(None, Some(CalloutFold::Collapsed), "Titel"),
             "[!TIP]- Titel"
         );
-        assert_eq!(CalloutVariant::Note.header_markdown(None, ""), "[!NOTE]");
+        assert_eq!(
+            CalloutVariant::Note.header_markdown(None, None, ""),
+            "[!NOTE]"
+        );
+    }
+
+    #[test]
+    fn obsidian_types_and_aliases_keep_how_they_were_written() {
+        let parse = |line: &str| {
+            CalloutVariant::parse_header_line(line).map(|(variant, marker, _, _)| (variant, marker))
+        };
+        assert_eq!(
+            parse("[!faq] Warum?"),
+            Some((CalloutVariant::Question, "faq".into()))
+        );
+        assert_eq!(
+            parse("[!TLDR]"),
+            Some((CalloutVariant::Abstract, "TLDR".into()))
+        );
+        assert_eq!(
+            parse("[!done]"),
+            Some((CalloutVariant::Success, "done".into()))
+        );
+        assert_eq!(parse("[!bug]"), Some((CalloutVariant::Bug, "bug".into())));
+        // Unknown types are notes, as in Obsidian, and keep their name.
+        assert_eq!(
+            parse("[!rezept]"),
+            Some((CalloutVariant::Note, "rezept".into()))
+        );
+        assert_eq!(CalloutVariant::Note.display_label(Some("rezept")), "Rezept");
+        assert_eq!(
+            CalloutVariant::Question.display_label(Some("faq")),
+            "Question"
+        );
+        // Not a type: empty, or with spaces.
+        assert_eq!(parse("[!] x"), None);
+        assert_eq!(parse("[!two words]"), None);
+        // Written back as written.
+        assert_eq!(
+            CalloutVariant::Question.header_markdown(Some("faq"), None, "Warum?"),
+            "[!faq] Warum?"
+        );
+        // Colours come from the five GitHub alerts.
+        assert_eq!(
+            CalloutVariant::Danger.color_family(),
+            CalloutVariant::Caution
+        );
+        assert_eq!(CalloutVariant::Success.color_family(), CalloutVariant::Tip);
     }
 }

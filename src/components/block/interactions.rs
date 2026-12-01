@@ -150,6 +150,7 @@ impl Block {
             return false;
         };
         let header_markdown = variant.header_markdown(
+            self.record.callout_marker.take().as_deref(),
             self.record.callout_fold.take(),
             &self.record.title.serialize_markdown(),
         );
