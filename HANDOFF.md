@@ -125,6 +125,12 @@ Mac: App aus 58a62af in `/Applications/Velin.app` installiert. Seit dem 13.10. d
     Ordner/Tag mit Legende (`GraphColoring`, `graph_groups`).
   - Offen: Obsidian-Callout-Typen (info, todo, question, bug …), `link_rewrite.rs` bei iCloud-Platzhaltern, grelle
     Mindmap-Farben im dunklen Theme, ER-Beschriftung überdeckt Symbole bei kurzen Linien.
+- **2026-12-01: Eigenständiges Repo** `mzilinski/velin` (kein Fork mehr): Upstream-PR #144 gemergt (upstream c04dc0a),
+  danach der alte Fork in `mzilinski/velin-fork-alt` umbenannt und `main`, `integration`, `handoff` samt Tags ins neue,
+  leere `mzilinski/velin` gepusht. Links in README, About, Update-Check, Updater und Cargo.toml zeigen auf
+  `mzilinski/velin` (ba89cf3). Alte Installationen fragen `mzilinski/velotype` ab, das leitet auf den alten Fork um.
+  Offen: alten Fork archivieren oder löschen; Worktree `../velotype-upstream-fix` mit Branch
+  `fix/selection-char-boundaries` löschen (Inhalt upstream gemergt).
 - **Sichtkontrolle selbst machen:** nur das Velotype-Fenster fotografieren (`screencapture -l <Fenster-ID>`, ID per Swift
   `CGWindowListCopyWindowInfo` nach PID), nie den ganzen Bildschirm. Test-Build direkt starten
   (`dist/Velotype.app/Contents/MacOS/velotype <Dateien>`); liegt das Fenster der installierten App an derselben Stelle, bekommt es die
