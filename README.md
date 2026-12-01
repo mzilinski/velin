@@ -15,7 +15,7 @@
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-2ea44f)](#quick-start)
 [![Portable](https://img.shields.io/badge/app-portable%20single%20binary-8b5cf6)](#features)
 [![Export](https://img.shields.io/badge/export-HTML%20%7C%20PDF-0ea5e9)](#features)
-[![Release](https://img.shields.io/badge/releases-GitHub-181717?logo=github)](https://github.com/mzilinski/velotype/releases)
+[![Release](https://img.shields.io/badge/releases-GitHub-181717?logo=github)](https://github.com/mzilinski/velin/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE-APACHE)
 
 </div>
@@ -45,7 +45,7 @@ Velin targets Windows, Linux, and macOS. The app is naturally suitable for distr
 
 ### 1. Download a release
 
-Download the build for your platform from the [Velin Releases](https://github.com/mzilinski/velotype/releases) page.
+Download the build for your platform from the [Velin Releases](https://github.com/mzilinski/velin/releases) page.
 
 #### Windows and Linux Users
 
@@ -92,7 +92,7 @@ Prerequisites:
 Build Velin locally:
 
 ```bash
-git clone https://github.com/mzilinski/velotype.git
+git clone https://github.com/mzilinski/velin.git
 cd velin
 ```
 

@@ -15,7 +15,7 @@
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-2ea44f)](#快速开始)
 [![Portable](https://img.shields.io/badge/app-portable%20single%20binary-8b5cf6)](#特性)
 [![Export](https://img.shields.io/badge/export-HTML%20%7C%20PDF-0ea5e9)](#特性)
-[![Release](https://img.shields.io/badge/releases-GitHub-181717?logo=github)](https://github.com/mzilinski/velotype/releases)
+[![Release](https://img.shields.io/badge/releases-GitHub-181717?logo=github)](https://github.com/mzilinski/velin/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../LICENSE-APACHE)
 
 </div>
@@ -45,7 +45,7 @@ Velin 目标支持 Windows、Linux 和 macOS。应用天然适合作为独立二
 
 ### 1. 下载 release
 
-从 [Velin Releases](https://github.com/mzilinski/velotype/releases) 页面下载对应平台的构建。
+从 [Velin Releases](https://github.com/mzilinski/velin/releases) 页面下载对应平台的构建。
 
 #### Windows 和 Linux 用户
 
@@ -91,7 +91,7 @@ Velin 目标支持 Windows、Linux 和 macOS。应用天然适合作为独立二
 本地构建并运行 Velin：
 
 ```bash
-git clone https://github.com/mzilinski/velotype.git
+git clone https://github.com/mzilinski/velin.git
 cd velin
 ```
 

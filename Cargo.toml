@@ -2,7 +2,7 @@
 name = "velin"
 version = "0.7.8"
 edition = "2024"
-repository = "https://github.com/mzilinski/velotype"
+repository = "https://github.com/mzilinski/velin"
 license = "Apache-2.0"
 
 [lints.clippy]
