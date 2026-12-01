@@ -178,12 +178,12 @@ fn wrap_with_quote_guides(content: AnyElement, quote_depth: usize, theme: &Theme
 /// Returns the theme accent and background colors for a callout variant.
 fn callout_accent_and_background(variant: super::CalloutVariant, theme: &Theme) -> (Hsla, Hsla) {
     let c = &theme.colors;
-    match variant {
+    match variant.color_family() {
         super::CalloutVariant::Note => (c.callout_note_border, c.callout_note_bg),
         super::CalloutVariant::Tip => (c.callout_tip_border, c.callout_tip_bg),
         super::CalloutVariant::Important => (c.callout_important_border, c.callout_important_bg),
         super::CalloutVariant::Warning => (c.callout_warning_border, c.callout_warning_bg),
-        super::CalloutVariant::Caution => (c.callout_caution_border, c.callout_caution_bg),
+        _ => (c.callout_caution_border, c.callout_caution_bg),
     }
 }
 
@@ -2905,7 +2905,9 @@ impl Render for Block {
                 let (accent, _) = callout_accent_and_background(variant, &theme);
                 let title_is_empty = self.record.title.visible_text().is_empty();
                 let show_static_default_label = title_is_empty && !focused;
-                let header_label = SharedString::from(variant.label());
+                let header_label = SharedString::from(
+                    variant.display_label(self.record.callout_marker.as_deref()),
+                );
                 let header_text = if show_static_default_label {
                     div()
                         .text_size(px(t.text_size))

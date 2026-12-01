@@ -1536,7 +1536,7 @@ impl Editor {
             return None;
         }
 
-        let Some((variant, fold, title)) =
+        let Some((variant, marker, fold, title)) =
             crate::components::CalloutVariant::parse_header_line(&title_markdown)
         else {
             return None;
@@ -1545,6 +1545,7 @@ impl Editor {
         block.update(cx, |block, cx| {
             block.record.kind = BlockKind::Callout(variant);
             block.record.callout_fold = fold;
+            block.record.callout_marker = Some(marker);
             block
                 .record
                 .set_title(InlineTextTree::from_markdown(&title));
@@ -1578,6 +1579,7 @@ impl Editor {
             let block_ref = block.read(cx);
             (
                 variant.header_markdown(
+                    parent_ref.record.callout_marker.as_deref(),
                     parent_ref.record.callout_fold,
                     &parent_ref.record.title.serialize_markdown(),
                 ),
