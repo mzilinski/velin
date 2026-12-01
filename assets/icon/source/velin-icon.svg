@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b3846"/>
+      <stop offset="1" stop-color="#131b24"/>
+    </linearGradient>
+    <linearGradient id="vellum" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fcf5e3"/>
+      <stop offset="0.55" stop-color="#f3e5c4"/>
+      <stop offset="1" stop-color="#e6d2a3"/>
+    </linearGradient>
+    <linearGradient id="underside" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#c9ab73"/>
+      <stop offset="1" stop-color="#efdfb8"/>
+    </linearGradient>
+    <linearGradient id="rubric" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#cf4a33"/>
+      <stop offset="1" stop-color="#9c281e"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#000" flood-opacity="0.5"/>
+    </filter>
+    <filter id="foldshadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="-6" dy="-6" stdDeviation="8" flood-color="#5a4421" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <!-- tile: iron-gall ink -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#ink)"/>
+  <!-- the vellum leaf, its lower right corner turned up -->
+  <path filter="url(#shadow)" fill="url(#vellum)"
+        d="M266 212 H758 Q780 212 780 234 V686 L676 812 H266 Q244 812 244 790 V234 Q244 212 266 212 Z"/>
+  <path filter="url(#foldshadow)" fill="url(#underside)" d="M780 686 L676 812 Q666 708 780 686 Z"/>
+  <!-- ruling, as on a prepared leaf -->
+  <g stroke="#cdb688" stroke-width="6" stroke-linecap="round">
+    <line x1="566" y1="420" x2="716" y2="420"/>
+    <line x1="566" y1="500" x2="716" y2="500"/>
+    <line x1="566" y1="580" x2="690" y2="580"/>
+    <line x1="312" y1="682" x2="640" y2="682"/>
+    <line x1="312" y1="748" x2="580" y2="748"/>
+  </g>
+  <!-- rubricated initial V written with a broad nib:
+       a heavy left downstroke, a hairline upstroke on the right -->
+  <path fill="url(#rubric)"
+        d="M292 316
+           Q340 300 392 312
+           Q414 318 422 342
+           L478 560
+           Q500 470 540 380
+           Q560 336 590 318
+           Q604 310 612 318
+           Q584 344 562 400
+           L486 620
+           Q480 636 466 636
+           L452 636
+           Q440 636 436 620
+           L352 368
+           Q342 338 312 334
+           Q296 332 292 316 Z"/>
+</svg>
