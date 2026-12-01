@@ -54,8 +54,8 @@ Velotype von manyougz“ im Über-Dialog). PRs nach upstream nur auf ausdrückli
 
 ## Aktueller Stand
 
-Alles ist gepusht (2026-11-30). `main` = `integration` = 701d9ef, Version 0.7.8, CI grün (Linux, macOS, Windows).
-Mac: App aus 701d9ef in `/Applications/Velin.app` installiert. Seit dem 13.10. dazugekommen (Details in der Tabelle „Erledigt“):
+Alles ist gepusht (2026-12-01). `integration` = 58a62af, `main` = ddfb671 (zieht nach grüner CI nach), Version 0.7.8, CI grün (Linux, macOS, Windows).
+Mac: App aus 58a62af in `/Applications/Velin.app` installiert. Seit dem 13.10. dazugekommen (Details in der Tabelle „Erledigt“):
 - **Obsidian-Funktionen** (2026-10-27): Links-Reiter mit Backlinks, ausgehenden Links, unverlinkten Erwähnungen und Tags; `[[`-Vervollständigung;
   Links beim Umbenennen/Verschieben anpassen; Front Matter als Eigenschaften-Tabelle; Tagesnotiz; Vorlagen; Dataview-Abfragen; Graph.
 - **Upstream gemergt** (2026-10-28, `upstream/main`): Umstieg auf `gpui-pre` 0.3.9, PicGo-Server-Upload, .md-Dateizuordnung, optionaler Updater.
@@ -111,6 +111,20 @@ Mac: App aus 701d9ef in `/Applications/Velin.app` installiert. Seit dem 13.10. d
     (Torte, ER), einklappbare Callouts (`[!tip]-`), Formeln im Fließtext, Gantt-Beschriftung/Sequenz-Selbstnachricht, Filter und
     Gruppen im Graphen, Graph-Knopf in der Seitenleiste.
   - Achtung: GitHub-macOS-Runner wurden mehrfach nach 15 min ohne Start abgebrochen (`gh run rerun --failed`).
+- **2026-11-30/12-01 (Mac), gemergt und gepusht (58a62af):**
+  - `fix/watchdog-app-nap` (`perf_log.rs`): Hänger werden nur gemeldet, wenn Velin beim letzten Herzschlag aktiv war (App Nap
+    verzögert Timer im Hintergrund; vorher tausende Fehlalarme). Echte Ruckler mit Malte-Dokumenten nicht reproduzierbar.
+  - `fix/dark-diagram-colors` (`mermaid/mod.rs`): eigene Tortenfarben je Theme; ER-Endsymbole nachträglich umgedreht
+    (`fix_er_end_symbols`); `RENDER_REVISION` im Cache-Key.
+  - `feat/foldable-callouts`: `[!typ]-`/`[!typ]+` (`CalloutFold`, `BlockRecord::callout_fold`, `Block::callout_collapsed`),
+    Pfeil im Kopf, Cursor im eingeklappten Inhalt klappt auf (`unfold_callouts_around_active_block`).
+  - `fix/inline-math-size` (`latex/mod.rs`): `MathMode::Inline` setzt Textstil, Größe aus der SVG-viewBox.
+  - `fix/gantt-sequence`: **Renderer vendored** unter `vendor/mermaid-rs-renderer` (0.3.1, MIT, `[patch.crates-io]`,
+    Änderungen in `vendor/README.md`): Gantt-Beschriftung neben dem Balken, Platz für Sequenz-Selbstnachrichten.
+  - `feat/graph-filter-groups` (`graph.rs`): Filterfeld (`GraphFilter`, `path:`, `tag:#`), „Ohne Links“, Farben nach
+    Ordner/Tag mit Legende (`GraphColoring`, `graph_groups`).
+  - Offen: Obsidian-Callout-Typen (info, todo, question, bug …), `link_rewrite.rs` bei iCloud-Platzhaltern, grelle
+    Mindmap-Farben im dunklen Theme, ER-Beschriftung überdeckt Symbole bei kurzen Linien.
 - **Sichtkontrolle selbst machen:** nur das Velotype-Fenster fotografieren (`screencapture -l <Fenster-ID>`, ID per Swift
   `CGWindowListCopyWindowInfo` nach PID), nie den ganzen Bildschirm. Test-Build direkt starten
   (`dist/Velotype.app/Contents/MacOS/velotype <Dateien>`); liegt das Fenster der installierten App an derselben Stelle, bekommt es die
