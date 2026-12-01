@@ -13,6 +13,7 @@ use gpui::*;
 
 use super::Editor;
 use super::link_index::{LinkIndex, link_index};
+use crate::components::single_line_input::{InputChanged, SingleLineInput, SingleLineOverflow};
 use crate::i18n::I18nManager;
 use crate::theme::Theme;
 
@@ -29,6 +30,108 @@ pub(crate) struct GraphNode {
     pub(crate) name: String,
     /// Number of notes linked with this one.
     pub(crate) degree: usize,
+    /// Top-level folder below the vault root ("" for notes at the root).
+    pub(crate) folder: String,
+    /// First tag of the note, for colouring by tag.
+    pub(crate) tag: Option<String>,
+}
+
+/// Which notes the graph shows, like Obsidian's graph filters.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GraphFilter {
+    /// Words that must all match: plain words match the note's name or
+    /// path, `path:x` the path, `tag:#x` a tag (or one nested below it).
+    pub(crate) query: String,
+    /// Whether notes without any link are shown.
+    pub(crate) show_orphans: bool,
+}
+
+impl Default for GraphFilter {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            show_orphans: true,
+        }
+    }
+}
+
+impl GraphFilter {
+    /// Whether the note at `path` (relative path `relative`, link name
+    /// `name`, tags `tags`) matches every word of the query.
+    fn matches(&self, name: &str, relative: &str, tags: &[String]) -> bool {
+        let name = name.to_lowercase();
+        let relative = relative.to_lowercase();
+        self.query.split_whitespace().all(|word| {
+            let word = word.to_lowercase();
+            if let Some(tag) = word.strip_prefix("tag:") {
+                let tag = tag.trim_start_matches('#');
+                tags.iter().any(|candidate| {
+                    let candidate = candidate.trim_start_matches('#').to_lowercase();
+                    candidate == tag || candidate.starts_with(&format!("{tag}/"))
+                })
+            } else if let Some(part) = word.strip_prefix("path:") {
+                relative.contains(part)
+            } else {
+                name.contains(&word) || relative.contains(&word)
+            }
+        })
+    }
+}
+
+/// How the graph colours its nodes, like Obsidian's graph groups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum GraphColoring {
+    #[default]
+    None,
+    /// By top-level folder.
+    Folder,
+    /// By first tag.
+    Tag,
+}
+
+impl GraphColoring {
+    fn next(self) -> Self {
+        match self {
+            Self::None => Self::Folder,
+            Self::Folder => Self::Tag,
+            Self::Tag => Self::None,
+        }
+    }
+
+    /// The group of `node`, if it has one under this colouring.
+    fn group(self, node: &GraphNode) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Folder => (!node.folder.is_empty()).then_some(node.folder.as_str()),
+            Self::Tag => node.tag.as_deref(),
+        }
+    }
+}
+
+/// Group colours, most frequent group first; further groups stay grey.
+const GROUP_COLORS: [u32; 8] = [
+    0x5b8def, 0xe8833a, 0x4caf7a, 0xd65b7a, 0x9b7be0, 0xd4b13c, 0x3fb3c4, 0xb07a52,
+];
+
+/// The groups of `view` under `coloring` with their colour, most nodes
+/// first, at most one per entry of [`GROUP_COLORS`].
+pub(crate) fn graph_groups(
+    view: &GraphView,
+    coloring: GraphColoring,
+) -> Vec<(String, usize, Hsla)> {
+    let mut counts = HashMap::<&str, usize>::new();
+    for node in &view.nodes {
+        if let Some(group) = coloring.group(node) {
+            *counts.entry(group).or_default() += 1;
+        }
+    }
+    let mut groups = counts.into_iter().collect::<Vec<_>>();
+    groups.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(right.0)));
+    groups
+        .into_iter()
+        .zip(GROUP_COLORS)
+        .map(|((name, count), color)| (name.to_string(), count, rgb(color).into()))
+        .collect()
 }
 
 /// Nodes, edges between node indices, and a position in 0..1 per node.
@@ -47,6 +150,7 @@ pub(crate) fn graph_view(
     index: &LinkIndex,
     center: Option<&PathBuf>,
     local: bool,
+    filter: &GraphFilter,
     previous: Option<&Arc<GraphView>>,
 ) -> Arc<GraphView> {
     let mut files = index.targets().files().cloned().collect::<Vec<_>>();
@@ -93,6 +197,23 @@ pub(crate) fn graph_view(
         }
         _ => files,
     };
+    let relative = |path: &PathBuf| {
+        path.strip_prefix(index.root())
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    // The current note of a local graph stays, so the graph is never empty
+    // just because the filter does not match it.
+    chosen.retain(|path| {
+        (local && center == Some(path))
+            || ((filter.show_orphans || degree(path) > 0)
+                && filter.matches(
+                    &index.targets().link_name(path),
+                    &relative(path),
+                    &index.tag_names_of(path),
+                ))
+    });
     if chosen.len() > MAX_NODES {
         // Keep the current note, then the best connected.
         chosen.sort_by(|left, right| {
@@ -126,10 +247,18 @@ pub(crate) fn graph_view(
     edges.sort();
     let nodes = chosen
         .iter()
-        .map(|path| GraphNode {
-            path: path.clone(),
-            name: index.targets().link_name(path),
-            degree: degree(path),
+        .map(|path| {
+            let relative = relative(path);
+            GraphNode {
+                path: path.clone(),
+                name: index.targets().link_name(path),
+                degree: degree(path),
+                folder: relative
+                    .split_once('/')
+                    .map(|(folder, _)| folder.to_string())
+                    .unwrap_or_default(),
+                tag: index.tag_names_of(path).into_iter().next(),
+            }
         })
         .collect::<Vec<_>>();
     if let Some(previous) = previous
@@ -393,8 +522,15 @@ impl QuadTree {
 /// The open graph overlay.
 pub(crate) struct GraphState {
     local: bool,
-    /// The index and centre the view was computed for.
-    source: Option<(Arc<LinkIndex>, Option<PathBuf>, bool)>,
+    /// The index, centre, local choice and filter the view was computed for.
+    source: Option<(Arc<LinkIndex>, Option<PathBuf>, bool, GraphFilter)>,
+    /// The filter field (see [`GraphFilter`]).
+    filter_input: Entity<SingleLineInput>,
+    _filter_subscription: Subscription,
+    /// Whether notes without links are shown.
+    show_orphans: bool,
+    /// How nodes are coloured.
+    coloring: GraphColoring,
     view: Option<Arc<GraphView>>,
     hovered: Option<usize>,
     /// Where the graph was painted last, to find the node under the mouse.
@@ -425,9 +561,24 @@ impl Editor {
         // stops blinking (each blink repainted the whole graph). Escape and
         // the graph shortcut still reach the editor through the overlay.
         window.focus(&focus, cx);
+        let placeholder = cx
+            .global::<I18nManager>()
+            .strings()
+            .graph_filter_placeholder
+            .clone();
+        let filter_input = cx.new(|cx| {
+            SingleLineInput::new("", placeholder, cx).with_overflow(SingleLineOverflow::Clip)
+        });
+        // A changed filter re-renders, and rendering lays the graph out anew.
+        let filter_subscription =
+            cx.subscribe(&filter_input, |_, _, _: &InputChanged, cx| cx.notify());
         self.graph = Some(GraphState {
             local: self.file_path.is_some(),
             source: None,
+            filter_input,
+            _filter_subscription: filter_subscription,
+            show_orphans: true,
+            coloring: GraphColoring::default(),
             view: None,
             hovered: None,
             canvas_bounds: Rc::default(),
@@ -482,21 +633,29 @@ impl Editor {
         let Some(graph) = self.graph.as_mut() else {
             return;
         };
-        let unchanged = graph
-            .source
-            .as_ref()
-            .is_some_and(|(known, known_center, local)| {
-                Arc::ptr_eq(known, &index) && *known_center == center && *local == graph.local
-            });
+        let filter = GraphFilter {
+            query: graph.filter_input.read(cx).value().trim().to_string(),
+            show_orphans: graph.show_orphans,
+        };
+        let unchanged =
+            graph
+                .source
+                .as_ref()
+                .is_some_and(|(known, known_center, local, known_filter)| {
+                    Arc::ptr_eq(known, &index)
+                        && *known_center == center
+                        && *local == graph.local
+                        && *known_filter == filter
+                });
         if unchanged {
             return;
         }
-        graph.source = Some((index.clone(), center.clone(), graph.local));
+        graph.source = Some((index.clone(), center.clone(), graph.local, filter.clone()));
         let local = graph.local;
         let previous = graph.view.clone();
-        let build = cx
-            .background_executor()
-            .spawn(async move { graph_view(&index, center.as_ref(), local, previous.as_ref()) });
+        let build = cx.background_executor().spawn(async move {
+            graph_view(&index, center.as_ref(), local, &filter, previous.as_ref())
+        });
         graph._task = Some(cx.spawn(async move |this, cx| {
             let view = build.await;
             let _ = this.update(cx, |editor, cx| {
@@ -554,10 +713,72 @@ impl Editor {
             .gap(px(6.0))
             .child(
                 div()
-                    .flex_1()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.dialog_title)
                     .child(strings.graph_title.clone()),
+            )
+            .child(
+                div()
+                    .ml(px(12.0))
+                    .w(px(260.0))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(d.menu_item_radius))
+                    .border(px(1.0))
+                    .border_color(c.dialog_border)
+                    .child(graph.filter_input.clone()),
+            )
+            .child(div().flex_1())
+            .child({
+                let on = graph.show_orphans;
+                div()
+                    .id("graph-orphans")
+                    .px(px(10.0))
+                    .py(px(2.0))
+                    .rounded(px(d.menu_item_radius))
+                    .cursor_pointer()
+                    .text_color(if on {
+                        c.text_default
+                    } else {
+                        c.text_placeholder
+                    })
+                    .when(on, |button| button.bg(c.dialog_secondary_button_bg))
+                    .hover(|button| button.bg(c.dialog_secondary_button_hover))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(graph) = this.graph.as_mut() {
+                            graph.show_orphans = !graph.show_orphans;
+                            cx.notify();
+                        }
+                    }))
+                    .child(strings.graph_orphans.clone())
+            })
+            .child(
+                div()
+                    .id("graph-coloring")
+                    .px(px(10.0))
+                    .py(px(2.0))
+                    .rounded(px(d.menu_item_radius))
+                    .cursor_pointer()
+                    .text_color(if graph.coloring == GraphColoring::None {
+                        c.text_placeholder
+                    } else {
+                        c.text_default
+                    })
+                    .when(graph.coloring != GraphColoring::None, |button| {
+                        button.bg(c.dialog_secondary_button_bg)
+                    })
+                    .hover(|button| button.bg(c.dialog_secondary_button_hover))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(graph) = this.graph.as_mut() {
+                            graph.coloring = graph.coloring.next();
+                            cx.notify();
+                        }
+                    }))
+                    .child(match graph.coloring {
+                        GraphColoring::None => strings.graph_colors_none.clone(),
+                        GraphColoring::Folder => strings.graph_colors_folder.clone(),
+                        GraphColoring::Tag => strings.graph_colors_tag.clone(),
+                    }),
             )
             .when(self.file_path.is_some(), |header| {
                 header.child(toggle(
@@ -603,7 +824,14 @@ impl Editor {
                 .text_color(c.text_placeholder)
                 .child(strings.graph_empty.clone())
                 .into_any_element(),
-            Some(view) => self.render_graph_canvas(view.clone(), graph.hovered, current, theme, cx),
+            Some(view) => self.render_graph_canvas(
+                view.clone(),
+                graph.hovered,
+                graph.coloring,
+                current,
+                theme,
+                cx,
+            ),
         };
 
         Some(
@@ -652,12 +880,27 @@ impl Editor {
         &self,
         view: Arc<GraphView>,
         hovered: Option<usize>,
+        coloring: GraphColoring,
         current: Option<PathBuf>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = &theme.colors;
         let t = &theme.typography;
+        let groups = graph_groups(&view, coloring);
+        let group_color = groups
+            .iter()
+            .map(|(name, _, color)| (name.clone(), *color))
+            .collect::<HashMap<_, _>>();
+        let node_colors = view
+            .nodes
+            .iter()
+            .map(|node| {
+                coloring
+                    .group(node)
+                    .and_then(|group| group_color.get(group).copied())
+            })
+            .collect::<Vec<_>>();
         let linked = hovered
             .map(|node| {
                 view.edges
@@ -728,7 +971,7 @@ impl Editor {
                     let color = if is_current || lit {
                         highlight
                     } else {
-                        dot_color
+                        node_colors[index].unwrap_or(dot_color)
                     };
                     window.paint_quad(
                         fill(dot_bounds(centre, size), color).corner_radii(px(size / 2.0)),
@@ -886,6 +1129,41 @@ impl Editor {
                     .right(px(GRAPH_PADDING))
                     .children(labels),
             )
+            .when(!groups.is_empty(), |canvas| {
+                // Legend of the colour groups, bottom left.
+                canvas.child(
+                    div()
+                        .absolute()
+                        .left(px(8.0))
+                        .bottom(px(8.0))
+                        .p(px(8.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .rounded(px(6.0))
+                        .bg(c.dialog_surface)
+                        .border(px(1.0))
+                        .border_color(c.dialog_border)
+                        .text_size(px(t.dialog_body_size * 0.85))
+                        .children(groups.iter().map(|(name, count, color)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(div().size(px(9.0)).rounded_full().bg(*color))
+                                .child(
+                                    div()
+                                        .text_color(c.text_default)
+                                        .child(SharedString::from(name.clone())),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(c.text_placeholder)
+                                        .child(SharedString::from(count.to_string())),
+                                )
+                        })),
+                )
+            })
             .into_any_element()
     }
 }
@@ -1043,7 +1321,10 @@ mod tests {
 
     use gpui::{Bounds, point, px, size};
 
-    use super::{Camera, GraphNode, GraphView, QuadTree, graph_view, layout, node_at};
+    use super::{
+        Camera, GraphColoring, GraphFilter, GraphNode, GraphView, QuadTree, graph_groups,
+        graph_view, layout, node_at,
+    };
     use crate::editor::link_index::LinkIndex;
 
     fn index() -> LinkIndex {
@@ -1065,7 +1346,7 @@ mod tests {
 
     #[test]
     fn global_graph_has_every_note_and_undirected_edges() {
-        let view = graph_view(&index(), None, false, None);
+        let view = graph_view(&index(), None, false, &GraphFilter::default(), None);
         assert_eq!(names(&view), ["A", "B", "C", "D", "E", "Lone"]);
         // A–B is linked both ways but drawn once.
         assert_eq!(view.edges, [(0, 1), (0, 2), (1, 3), (3, 4)]);
@@ -1079,7 +1360,13 @@ mod tests {
 
     #[test]
     fn local_graph_reaches_two_links() {
-        let view = graph_view(&index(), Some(&PathBuf::from("/v/C.md")), true, None);
+        let view = graph_view(
+            &index(),
+            Some(&PathBuf::from("/v/C.md")),
+            true,
+            &GraphFilter::default(),
+            None,
+        );
         // C → A (1) → B (2); D is three links away.
         assert_eq!(names(&view), ["C", "A", "B"]);
         assert_eq!(view.edges, [(0, 1), (1, 2)]);
@@ -1168,6 +1455,8 @@ mod tests {
             path: format!("/v/{name}.md").into(),
             name: name.into(),
             degree: 0,
+            folder: String::new(),
+            tag: None,
         };
         let view = GraphView {
             nodes: vec![node("A"), node("B")],
@@ -1223,6 +1512,8 @@ mod tests {
             path: format!("/v/{name}.md").into(),
             name: name.into(),
             degree: 0,
+            folder: String::new(),
+            tag: None,
         };
         let view = GraphView {
             nodes: vec![node("A"), node("B")],
@@ -1248,16 +1539,70 @@ mod tests {
 
     #[test]
     fn reading_the_same_notes_again_keeps_the_layout() {
-        let first = graph_view(&index(), None, false, None);
-        let again = graph_view(&index(), None, false, Some(&first));
+        let first = graph_view(&index(), None, false, &GraphFilter::default(), None);
+        let again = graph_view(&index(), None, false, &GraphFilter::default(), Some(&first));
         assert!(std::sync::Arc::ptr_eq(&first, &again));
         // Another selection of notes is laid out anew.
         let local = graph_view(
             &index(),
             Some(&PathBuf::from("/v/C.md")),
             true,
+            &GraphFilter::default(),
             Some(&first),
         );
         assert!(!std::sync::Arc::ptr_eq(&first, &local));
+    }
+
+    fn vault() -> LinkIndex {
+        let sources: Vec<(PathBuf, String)> = vec![
+            (
+                "/v/Kaffee/Bohnen.md".into(),
+                "#roestung [[Espresso]]".into(),
+            ),
+            ("/v/Kaffee/Espresso.md".into(), "#roestung/dunkel".into()),
+            ("/v/Team/Theke.md".into(), "#team [[Espresso]]".into()),
+            ("/v/Lose.md".into(), String::new()),
+        ];
+        let files = sources.iter().map(|(path, _)| path.clone()).collect();
+        LinkIndex::from_sources(Path::new("/v"), files, sources)
+    }
+
+    fn filtered(query: &str, show_orphans: bool) -> Vec<String> {
+        let filter = GraphFilter {
+            query: query.into(),
+            show_orphans,
+        };
+        let view = graph_view(&vault(), None, false, &filter, None);
+        names(&view).into_iter().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn the_filter_matches_names_paths_and_tags() {
+        assert_eq!(filtered("", true), ["Bohnen", "Espresso", "Lose", "Theke"]);
+        assert_eq!(filtered("espr", true), ["Espresso"]);
+        assert_eq!(filtered("path:kaffee", true), ["Bohnen", "Espresso"]);
+        // A tag matches itself and the tags nested below it.
+        assert_eq!(filtered("tag:#roestung", true), ["Bohnen", "Espresso"]);
+        assert_eq!(filtered("tag:roestung/dunkel", true), ["Espresso"]);
+        // All words must match.
+        assert_eq!(filtered("path:kaffee bohnen", true), ["Bohnen"]);
+        // Notes without links can be hidden.
+        assert_eq!(filtered("", false), ["Bohnen", "Espresso", "Theke"]);
+    }
+
+    #[test]
+    fn groups_by_folder_and_tag_are_coloured_largest_first() {
+        let view = graph_view(&vault(), None, false, &GraphFilter::default(), None);
+        let folders = graph_groups(&view, GraphColoring::Folder);
+        let summary = folders
+            .iter()
+            .map(|(name, count, _)| (name.as_str(), *count))
+            .collect::<Vec<_>>();
+        // Notes at the vault root have no folder group.
+        assert_eq!(summary, [("Kaffee", 2), ("Team", 1)]);
+        assert_ne!(folders[0].2, folders[1].2);
+        let tags = graph_groups(&view, GraphColoring::Tag);
+        assert_eq!(tags.len(), 3);
+        assert!(graph_groups(&view, GraphColoring::None).is_empty());
     }
 }
