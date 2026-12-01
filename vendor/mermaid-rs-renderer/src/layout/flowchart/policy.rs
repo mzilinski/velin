@@ -62,6 +62,9 @@ pub(in crate::layout) fn apply_initial_config_heuristics(
     effective_config
 }
 
+/// Velin: shortest distance between ER entity ranks (see below).
+const ER_MIN_RANK_SPACING: f32 = 80.0;
+
 pub(in crate::layout) fn apply_measured_spacing_heuristics(
     graph: &Graph,
     theme: &Theme,
@@ -80,6 +83,13 @@ pub(in crate::layout) fn apply_measured_spacing_heuristics(
         if adaptive_rank_spacing < config.rank_spacing {
             config.rank_spacing = adaptive_rank_spacing;
         }
+    }
+
+    if graph.kind == DiagramKind::Er {
+        // Velin: a relationship line needs room for its end symbols (up to
+        // ~20 px at each end) beside its centred label; on shorter lines the
+        // label covered them.
+        config.rank_spacing = config.rank_spacing.max(ER_MIN_RANK_SPACING);
     }
 
     if graph.kind != DiagramKind::Flowchart {

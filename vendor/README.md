@@ -13,6 +13,8 @@ Velin's changes (search for `Velin:` in the sources):
   below it; the loop used to run into the next message or the actor boxes.
 - Gantt charts: a task label that does not fit its bar is placed next to the
   bar, not at the left edge of the chart.
+- ER diagrams: entity ranks are at least 80 px apart, so a relationship
+  line has room for its end symbols beside the centred label.
 
 When updating to a newer upstream release, check whether these are fixed
 there before porting them again.
