@@ -117,6 +117,26 @@ impl MermaidPalette {
         format!("{:016x}", hasher.finish())
     }
 
+    /// Layout settings carrying colours the theme does not cover: the
+    /// mindmap's stock branch colours are glaring pastels with dark text,
+    /// so its branches use the pie tones of the theme instead.
+    fn renderer_layout(&self) -> mermaid_rs_renderer::LayoutConfig {
+        let mut layout = mermaid_rs_renderer::LayoutConfig::default();
+        let branches = if self.dark {
+            PIE_COLORS_DARK
+        } else {
+            PIE_COLORS_LIGHT
+        }
+        .map(str::to_string)
+        .to_vec();
+        layout.mindmap.section_line_colors = branches.clone();
+        layout.mindmap.section_colors = branches;
+        layout.mindmap.section_label_colors = vec![self.text.clone()];
+        layout.mindmap.root_fill = Some(self.secondary_fill.clone());
+        layout.mindmap.root_text = Some(self.text.clone());
+        layout
+    }
+
     fn renderer_theme(&self) -> mermaid_rs_renderer::Theme {
         // Start from the closest stock palette so the colours this palette
         // does not cover (git branches, pie slices) still suit the background.
@@ -175,7 +195,7 @@ const PIE_COLORS_LIGHT: [&str; 12] = [
 
 /// Bumped when Velin changes rendered SVGs itself, so cached diagrams from
 /// an older Velin are rendered again.
-const RENDER_REVISION: u32 = 3;
+const RENDER_REVISION: u32 = 4;
 
 /// ER relationship ends as the renderer draws them, and as Velin redraws them.
 ///
@@ -507,7 +527,7 @@ fn render_mermaid_raw(source: &str, palette: &MermaidPalette) -> anyhow::Result<
     }
     let options = mermaid_rs_renderer::RenderOptions {
         theme: palette.renderer_theme(),
-        ..mermaid_rs_renderer::RenderOptions::default()
+        layout: palette.renderer_layout(),
     };
     let svg = mermaid_rs_renderer::render_with_options(source, options)
         .map_err(|err| anyhow::anyhow!("{err}"))?;
@@ -1324,4 +1344,14 @@ mod tests {
             "next message at {next}, loop to {loop_bottom}"
         );
     }
+
+    #[test]
+    fn mindmap_branches_use_the_theme_tones() {
+        let layout = dark_palette().renderer_layout();
+        assert_eq!(layout.mindmap.section_colors[0], PIE_COLORS_DARK[0]);
+        assert_eq!(layout.mindmap.section_label_colors.len(), 1);
+        let light = MermaidPalette::from_theme(&Theme::light_theme()).renderer_layout();
+        assert_eq!(light.mindmap.section_colors[0], PIE_COLORS_LIGHT[0]);
+    }
 }
+
