@@ -179,6 +179,7 @@ pub struct I18nStrings {
     pub link_rewrite_title: String,
     pub link_rewrite_message: String,
     pub link_rewrite_button: String,
+    pub link_rewrite_cloud_skipped: String,
     pub workspace_tags_document: String,
     pub workspace_tags_all: String,
     pub workspace_outgoing_heading: String,
@@ -873,6 +874,7 @@ struct I18nStringsDe {
     link_rewrite_title: Option<String>,
     link_rewrite_message: Option<String>,
     link_rewrite_button: Option<String>,
+    link_rewrite_cloud_skipped: Option<String>,
     workspace_tags_document: Option<String>,
     workspace_tags_all: Option<String>,
     workspace_outgoing_heading: Option<String>,
@@ -1494,6 +1496,7 @@ const I18N_STRING_KEYS: &[&str] = &[
     "link_rewrite_title",
     "link_rewrite_message",
     "link_rewrite_button",
+    "link_rewrite_cloud_skipped",
     "workspace_tags_document",
     "workspace_tags_all",
     "workspace_outgoing_heading",
@@ -2098,6 +2101,9 @@ impl I18nStringsDe {
             link_rewrite_button: self
                 .link_rewrite_button
                 .unwrap_or(defaults.link_rewrite_button),
+            link_rewrite_cloud_skipped: self
+                .link_rewrite_cloud_skipped
+                .unwrap_or(defaults.link_rewrite_cloud_skipped),
             workspace_tags_document: self
                 .workspace_tags_document
                 .unwrap_or(defaults.workspace_tags_document),
@@ -3129,6 +3135,7 @@ impl I18nStrings {
             workspace_backlinks_empty: "没有其他文档链接到此文档。".into(),
             link_rewrite_title: "更新链接？".into(),
             link_rewrite_message: "{files} 个文档中的 {links} 个链接指向“{name}”。要将它们更新到新位置吗？".into(),
+            link_rewrite_cloud_skipped: "{count} 个文档仅存储在云端，尚未下载，其中的链接未被检查。".into(),
             link_rewrite_button: "更新".into(),
             workspace_tags_document: "此文档的标签".into(),
             workspace_tags_all: "所有标签".into(),
@@ -3637,6 +3644,7 @@ impl I18nStrings {
             workspace_backlinks_empty: "No other document links here.".into(),
             link_rewrite_title: "Update Links?".into(),
             link_rewrite_message: "{links} links in {files} documents point to “{name}”. Update them to the new location?".into(),
+            link_rewrite_cloud_skipped: "{count} documents are only in the cloud and could not be downloaded; links in them were not checked.".into(),
             link_rewrite_button: "Update".into(),
             workspace_tags_document: "Tags of This Document".into(),
             workspace_tags_all: "All Tags".into(),
@@ -4116,6 +4124,7 @@ impl I18nStrings {
             workspace_backlinks_empty: "Kein anderes Dokument verweist hierher.".into(),
             link_rewrite_title: "Links anpassen?".into(),
             link_rewrite_message: "{links} Links in {files} Dokumenten verweisen auf „{name}“. Sollen sie an den neuen Ort angepasst werden?".into(),
+            link_rewrite_cloud_skipped: "{count} Dokumente liegen nur in der Cloud und ließen sich nicht laden; Links darin wurden nicht geprüft.".into(),
             link_rewrite_button: "Anpassen".into(),
             workspace_tags_document: "Tags dieses Dokuments".into(),
             workspace_tags_all: "Alle Tags".into(),

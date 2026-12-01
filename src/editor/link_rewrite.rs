@@ -3,6 +3,7 @@
 //! after asking. Documents open with unsaved changes are left alone.
 
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gpui::*;
 
@@ -139,17 +140,41 @@ fn relative_path(base: &Path, target: &Path) -> String {
     parts.join("/")
 }
 
+/// How long the planner waits for the cloud to deliver further documents
+/// before it gives up on the rest.
+const CLOUD_PATIENCE: Duration = Duration::from_secs(15);
+
 /// Reads the vault's documents and plans the rewrites (in the background).
-fn plan_for_vault(root: &Path, from: &Path, to: &Path) -> Vec<LinkRewrite> {
+/// Documents the cloud keeps online only are requested and waited for while
+/// they keep arriving; reading one before it is here would block. Returns
+/// the rewrites and the number of documents that never arrived (unchecked).
+fn plan_for_vault(root: &Path, from: &Path, to: &Path) -> (Vec<LinkRewrite>, usize) {
     let files = super::workspace_search::collect_markdown_files(root);
+    let mut waiting = files
+        .iter()
+        .filter(|path| !super::cloud_files::is_local_or_request(path))
+        .collect::<Vec<_>>();
+    let mut last_progress = Instant::now();
+    while !waiting.is_empty() && last_progress.elapsed() < CLOUD_PATIENCE {
+        std::thread::sleep(Duration::from_millis(250));
+        let before = waiting.len();
+        waiting.retain(|path| super::cloud_files::is_online_only(path));
+        if waiting.len() < before {
+            last_progress = Instant::now();
+        }
+    }
     let documents = files
         .iter()
+        .filter(|path| !super::cloud_files::is_online_only(path))
         .filter_map(|path| {
             let bytes = std::fs::read(path).ok()?;
             Some((path.clone(), String::from_utf8(bytes).ok()?))
         })
         .collect::<Vec<_>>();
-    plan_link_rewrites(root, from, to, &files, documents)
+    (
+        plan_link_rewrites(root, from, to, &files, documents),
+        waiting.len(),
+    )
 }
 
 /// `path` with its folder resolved like the vault's paths, also when the
@@ -193,22 +218,41 @@ impl Editor {
             .background_executor()
             .spawn(async move { plan_for_vault(&root, &from, &to) });
         cx.spawn_in(window, async move |this, cx| {
-            let rewrites = plan.await;
-            if rewrites.is_empty() {
+            let (rewrites, unchecked) = plan.await;
+            if rewrites.is_empty() && unchecked == 0 {
                 return;
             }
             let Ok(answer) = this.update_in(cx, |_, window, cx| {
                 let strings = cx.global::<I18nManager>().strings().clone();
                 let links = rewrites.iter().map(|rewrite| rewrite.links).sum::<usize>();
-                let detail = strings
-                    .link_rewrite_message
-                    .replace("{links}", &links.to_string())
-                    .replace("{files}", &rewrites.len().to_string())
-                    .replace("{name}", &name);
-                let buttons = [
-                    strings.link_rewrite_button.as_str(),
-                    strings.preferences_cancel.as_str(),
-                ];
+                let mut detail = if rewrites.is_empty() {
+                    String::new()
+                } else {
+                    strings
+                        .link_rewrite_message
+                        .replace("{links}", &links.to_string())
+                        .replace("{files}", &rewrites.len().to_string())
+                        .replace("{name}", &name)
+                };
+                if unchecked > 0 {
+                    if !detail.is_empty() {
+                        detail.push_str("\n\n");
+                    }
+                    detail.push_str(
+                        &strings
+                            .link_rewrite_cloud_skipped
+                            .replace("{count}", &unchecked.to_string()),
+                    );
+                }
+                // Nothing to rewrite: only tell about the unchecked documents.
+                let buttons = if rewrites.is_empty() {
+                    vec![strings.info_dialog_ok.as_str()]
+                } else {
+                    vec![
+                        strings.link_rewrite_button.as_str(),
+                        strings.preferences_cancel.as_str(),
+                    ]
+                };
                 window.prompt(
                     PromptLevel::Info,
                     &strings.link_rewrite_title,
@@ -219,7 +263,7 @@ impl Editor {
             }) else {
                 return;
             };
-            if answer.await != Ok(0) {
+            if answer.await != Ok(0) || rewrites.is_empty() {
                 return;
             }
             let _ = this.update_in(cx, |this, window, cx| {
@@ -471,7 +515,9 @@ mod tests {
         std::fs::rename(&from, dir.join("people").join("Anne.md")).unwrap();
         let to = super::canonical(&dir.join("people").join("Anne.md"));
         let root = super::canonical(&dir);
-        let rewrites = super::plan_for_vault(&root, &from, &to);
+        let (rewrites, unchecked) = super::plan_for_vault(&root, &from, &to);
+        // Every document was on disk, none left unchecked.
+        assert_eq!(unchecked, 0);
         assert_eq!(rewrites.len(), 1);
         assert_eq!(rewrites[0].text, "[[Anne]] and [A](people/Anne.md)");
         assert_eq!(rewrites[0].links, 2);
