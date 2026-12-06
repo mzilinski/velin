@@ -19,10 +19,20 @@ const KEEP_PRINT_FILES: Duration = Duration::from_secs(60 * 60);
 
 /// `html` with a script that opens the print dialog once the page loaded.
 pub(crate) fn with_print_script(html: &str) -> String {
-    const SCRIPT: &str = "<script>window.addEventListener('load', () => setTimeout(() => window.print(), 200));</script>";
+    // The export's CSP runs no script; this one alone is let through by a
+    // nonce, so script in the document still does not run.
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let html = html.replacen(
+        "script-src 'none'",
+        &format!("script-src 'nonce-{nonce}'"),
+        1,
+    );
+    let script = format!(
+        "<script nonce=\"{nonce}\">window.addEventListener('load', () => setTimeout(() => window.print(), 200));</script>"
+    );
     match html.rfind("</body>") {
-        Some(index) => format!("{}{SCRIPT}\n{}", &html[..index], &html[index..]),
-        None => format!("{html}{SCRIPT}"),
+        Some(index) => format!("{}{script}\n{}", &html[..index], &html[index..]),
+        None => format!("{html}{script}"),
     }
 }
 
@@ -85,6 +95,25 @@ mod tests {
         let html = with_print_script("<html><body><p>x</p></body></html>");
         assert!(html.contains("window.print()"));
         assert!(html.ends_with("</body></html>"));
-        assert!(with_print_script("<p>x</p>").starts_with("<p>x</p><script>"));
+        assert!(with_print_script("<p>x</p>").starts_with("<p>x</p><script nonce="));
+    }
+
+    /// Only the print script may run: the export's CSP lets it through by
+    /// its nonce, and still no script from the document.
+    #[test]
+    fn print_script_is_allowed_by_nonce() {
+        let page = crate::export::render_html(
+            "<p onclick=\"x()\">a</p>",
+            &crate::theme::Theme::default_theme(),
+            "Doc",
+        );
+        let html = with_print_script(&page);
+        let nonce = html
+            .split("script-src 'nonce-")
+            .nth(1)
+            .and_then(|rest| rest.split('\'').next())
+            .expect("nonce in the CSP");
+        assert!(html.contains(&format!("<script nonce=\"{nonce}\">")));
+        assert!(!html.contains("'unsafe-inline'; script-src 'none'"));
     }
 }
