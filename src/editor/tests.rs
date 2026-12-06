@@ -4662,3 +4662,29 @@ async fn callout_headers_map_with_written_marker_and_fold(cx: &mut TestAppContex
         }
     });
 }
+
+/// Folding a callout while the caret is in its body keeps it folded and
+/// moves the caret to the header.
+#[gpui::test]
+async fn folding_a_callout_over_the_caret_keeps_it_folded(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let source = "> [!tip]+ Offen\n> Inhalt.\n";
+    let (editor, cx) =
+        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, source.to_string(), None));
+    redraw(cx);
+    let callout = editor.read_with(cx, |editor, _| {
+        editor.document.first_root().unwrap().clone()
+    });
+    let body = callout.read_with(cx, |block, _| block.children[0].entity_id());
+    editor.update(cx, |editor, _cx| editor.focus_block(body));
+    redraw(cx);
+    callout.update(cx, |block, cx| {
+        block.callout_collapsed = true;
+        cx.emit(crate::components::BlockEvent::CalloutFoldToggled);
+    });
+    redraw(cx);
+    callout.read_with(cx, |block, _| assert!(block.callout_collapsed));
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.active_entity_id, Some(callout.entity_id()))
+    });
+}
