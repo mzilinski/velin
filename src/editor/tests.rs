@@ -4632,3 +4632,33 @@ async fn single_block_source_mapping_matches_the_full_mapping(cx: &mut TestAppCo
         }
     });
 }
+
+/// Callout headers map with the type as written and the fold marker, so
+/// later blocks keep their offsets.
+#[gpui::test]
+async fn callout_headers_map_with_written_marker_and_fold(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+
+    let source =
+        "> [!faq]- Warum?\n> Weil.\n\n> [!tldr]+\n> Kurz.\n\n> [!rezept]\n> Mehl.\n\nEnde\n";
+    let editor = cx.new(|cx| Editor::from_markdown(cx, source.to_string(), None));
+    editor.update(cx, |editor, cx| {
+        let document = editor.current_document_source(cx);
+        assert_eq!(document.trim_end(), source.trim_end());
+        let mappings = editor.build_source_target_mappings(cx);
+        let texts = mappings
+            .iter()
+            .map(|mapping| &document[mapping.full_source_range.clone()])
+            .collect::<Vec<_>>();
+        for expected in [
+            "> [!faq]- Warum?",
+            "> Weil.",
+            "> [!tldr]+",
+            "> [!rezept]",
+            "> Mehl.",
+            "Ende",
+        ] {
+            assert!(texts.contains(&expected), "{expected:?} not in {texts:?}");
+        }
+    });
+}

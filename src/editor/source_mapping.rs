@@ -607,11 +607,23 @@ impl Editor {
             }
             BlockKind::Callout(variant) => {
                 let title_markdown = title.expect("callout title");
-                if title_markdown.is_empty() {
+                // The header exactly as `markdown_line` writes it: the type
+                // as written (`[!faq]`), the fold marker and no title space
+                // for an empty title. Anything else shifts every later block.
+                let header = {
+                    let record = &block.read(cx).record;
+                    variant.header_markdown(
+                        record.callout_marker.as_deref(),
+                        record.callout_fold,
+                        "",
+                    )
+                };
+                if title_markdown.trim().is_empty() {
+                    let header_len = header.len();
                     let full_text = Self::wrap_source_mapping_with_quotes(
-                        format!("[!{}]", variant.marker()),
+                        header,
                         vec![0],
-                        vec![0; format!("[!{}]", variant.marker()).len() + 1],
+                        vec![0; header_len + 1],
                         quote_depth + 1,
                     )
                     .0;
@@ -626,7 +638,7 @@ impl Editor {
                     self.push_inline_block_mapping(
                         block,
                         title_markdown,
-                        format!("[!{}] ", variant.marker()),
+                        format!("{header} "),
                         String::new(),
                         quote_depth + 1,
                         absolute_start,
