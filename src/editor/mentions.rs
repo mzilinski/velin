@@ -79,12 +79,18 @@ pub(crate) fn outgoing_links(
 
 /// Byte offsets of `name` in `text` as a whole word, ignoring case.
 fn word_matches(text: &str, name: &str) -> Vec<usize> {
-    let lower = text.to_lowercase();
-    let needle = name.to_lowercase();
-    // Lower-casing can change byte lengths; only search where it did not.
-    if needle.is_empty() || lower.len() != text.len() {
+    // Lower-casing can change a character's byte length (`ẞ` → `ß`,
+    // `İ` → `i̇`), and then offsets in the lower-cased text are not offsets
+    // in `text`; only search where every character keeps its length.
+    let keeps_offsets = |s: &str| {
+        s.chars()
+            .all(|ch| ch.to_lowercase().map(char::len_utf8).sum::<usize>() == ch.len_utf8())
+    };
+    if name.is_empty() || !keeps_offsets(text) || !keeps_offsets(name) {
         return Vec::new();
     }
+    let lower = text.to_lowercase();
+    let needle = name.to_lowercase();
     let is_word = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
     lower
         .match_indices(&needle)
@@ -245,6 +251,14 @@ mod tests {
     #[test]
     fn mentions_are_whole_words_outside_links_and_code() {
         assert_eq!(word_matches("Anna, anna and Annabel", "Anna"), [0, 6]);
+        // Characters whose lower case has another byte length must not
+        // panic or shift offsets.
+        assert_eq!(word_matches("STRAẞE und Anna", "Anna"), Vec::<usize>::new());
+        assert_eq!(word_matches("İstanbul Anna", "anna"), Vec::<usize>::new());
+        assert_eq!(word_matches("Straße", "STRAẞE"), Vec::<usize>::new());
+        let _ = find_mentions_in("Die STRAẞE und İzmir.\n", "STRAẞE");
+        let _ = find_mentions_in("Die Straẞe, ẞ ẞ.\n", "ẞ");
+        let _ = find_mentions_in("Die Straße.\n", "STRAẞE");
         let found = find_mentions_in(
             "---\nwho: Anna\n---\nMet Anna today.\n\n[[Anna]] [Anna](Anna.md) `Anna`\n\n```\nAnna\n```\nanna again, Anna twice",
             "Anna",
