@@ -101,12 +101,13 @@ pub(super) fn collect_articles(root: &Path) -> Vec<Article> {
         .into_iter()
         .take(MAX_ARTICLES)
         .map(|(path, modified)| {
+            // Not even opened unless local: on macOS `open(2)` on an
+            // online-only file already waits for the download.
             let local = super::cloud_files::is_local_or_request(&path);
-            let start = std::fs::File::open(&path)
+            let start = local
+                .then(|| std::fs::File::open(&path))
+                .unwrap_or_else(|| Err(std::io::ErrorKind::NotFound.into()))
                 .and_then(|file| {
-                    if !local {
-                        return Ok(Vec::new());
-                    }
                     use std::io::Read as _;
                     let mut buffer = Vec::with_capacity(PREVIEW_BYTES);
                     file.take(PREVIEW_BYTES as u64).read_to_end(&mut buffer)?;

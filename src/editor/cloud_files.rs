@@ -5,9 +5,10 @@
 //! folder skip such notes and ask the drive to download them instead; the
 //! notes join once they are here and the folder is read again.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Whether the content of `path` is not on this Mac.
 pub(super) fn is_online_only(path: &Path) -> bool {
@@ -25,24 +26,38 @@ pub(super) fn is_online_only(path: &Path) -> bool {
     }
 }
 
+/// How long a download request is trusted before it is made again (the
+/// Mac may have been offline, or the cloud evicted the file again).
+const REQUEST_COOLDOWN: Duration = Duration::from_secs(60);
+
 /// `true` when `path` can be read without waiting for a download. For an
-/// online-only note, the download is requested (once per note and run) and
-/// `false` returned.
+/// online-only note, the download is requested (at most once a minute per
+/// note) and `false` returned.
 pub(super) fn is_local_or_request(path: &Path) -> bool {
     if !is_online_only(path) {
         return true;
     }
-    static REQUESTED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-    let first = REQUESTED
+    static REQUESTED: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
+    let due = REQUESTED
         .get_or_init(Default::default)
         .lock()
-        .is_ok_and(|mut requested| requested.insert(path.to_path_buf()));
-    if first {
+        .is_ok_and(|requested| {
+            requested
+                .get(path)
+                .is_none_or(|at| at.elapsed() >= REQUEST_COOLDOWN)
+        });
+    if due {
         crate::perf_log::note(format!(
             "Nur in der Cloud, Download angefordert: {}",
             path.display()
         ));
-        request_download(path);
+        // Only a started download is remembered; a refused one is asked
+        // for again next time.
+        if request_download(path)
+            && let Ok(mut requested) = REQUESTED.get_or_init(Default::default).lock()
+        {
+            requested.insert(path.to_path_buf(), Instant::now());
+        }
     }
     false
 }
@@ -50,7 +65,7 @@ pub(super) fn is_local_or_request(path: &Path) -> bool {
 /// Asks the cloud drive to download `path`, without waiting for it.
 // The `objc` macros check a `cargo-clippy` cfg that newer Rust flags.
 #[allow(unexpected_cfgs)]
-fn request_download(path: &Path) {
+fn request_download(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
         use objc::runtime::{NO, Object};
@@ -58,8 +73,9 @@ fn request_download(path: &Path) {
         use std::os::unix::ffi::OsStrExt as _;
 
         let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-            return;
+            return false;
         };
+        let mut started_download = false;
         // SAFETY: plain Foundation calls on objects created and released
         // here; `startDownloadingUbiquitousItemAtURL:error:` only starts the
         // download and accepts a null error pointer.
@@ -78,15 +94,19 @@ fn request_download(path: &Path) {
                     ];
                     if started == NO {
                         crate::perf_log::note("Download aus der Cloud nicht gestartet");
+                    } else {
+                        started_download = true;
                     }
                 }
             }
             let _: () = msg_send![pool, drain];
         }
+        started_download
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = path;
+        false
     }
 }
 
