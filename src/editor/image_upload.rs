@@ -73,7 +73,9 @@ pub(crate) fn resolve_image_path(src: &str, document_dir: Option<&Path>) -> Opti
     };
     // Only image files go to the uploader: a document that "embeds"
     // `~/.ssh/id_rsa` must not get that file sent to an image host.
-    (is_image_file(&path) && path.is_file()).then_some(path)
+    // Checked on the real file too, so `pic.png -> ~/.ssh/id_rsa` is refused.
+    let target = std::fs::canonicalize(&path).ok()?;
+    (is_image_file(&path) && is_image_file(&target) && target.is_file()).then_some(path)
 }
 
 fn is_image_file(path: &Path) -> bool {
@@ -488,6 +490,11 @@ mod tests {
             resolve_image_path("pic.PNG", Some(&dir)),
             Some(dir.join("pic.PNG"))
         );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("id_rsa"), dir.join("disguised.png")).unwrap();
+            assert_eq!(resolve_image_path("disguised.png", Some(&dir)), None);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
