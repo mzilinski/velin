@@ -542,7 +542,61 @@ pub(crate) struct GraphState {
     pan: Option<(Point<Pixels>, (f32, f32), bool)>,
     /// Holds the keyboard focus while the graph is open (see `on_show_graph`).
     pub(super) focus: FocusHandle,
+    /// The current note and its canonical path, resolved once per note
+    /// rather than on every frame (it touches the disk).
+    center: Option<(PathBuf, PathBuf)>,
+    /// What every frame of one view needs and that only changes with the
+    /// view, the colouring or the current note.
+    derived: std::cell::RefCell<Option<Rc<GraphDerived>>>,
     _task: Option<Task<()>>,
+}
+
+/// Per-view data of the canvas, computed once instead of on every pan,
+/// zoom and hover frame.
+struct GraphDerived {
+    view: Arc<GraphView>,
+    coloring: GraphColoring,
+    current: Option<PathBuf>,
+    groups: Vec<(String, usize, Hsla)>,
+    node_colors: Vec<Option<Hsla>>,
+    /// The best-linked notes, always labelled.
+    labelled: HashSet<usize>,
+    current_node: Option<usize>,
+}
+
+impl GraphDerived {
+    fn new(view: Arc<GraphView>, coloring: GraphColoring, current: Option<PathBuf>) -> Self {
+        let groups = graph_groups(&view, coloring);
+        let group_color = groups
+            .iter()
+            .map(|(name, _, color)| (name.clone(), *color))
+            .collect::<HashMap<_, _>>();
+        let node_colors = view
+            .nodes
+            .iter()
+            .map(|node| {
+                coloring
+                    .group(node)
+                    .and_then(|group| group_color.get(group).copied())
+            })
+            .collect();
+        let mut by_degree = (0..view.nodes.len()).collect::<Vec<_>>();
+        by_degree.sort_by(|left, right| view.nodes[*right].degree.cmp(&view.nodes[*left].degree));
+        let labelled = by_degree.into_iter().take(15).collect();
+        let current_node = view
+            .nodes
+            .iter()
+            .position(|node| current.as_ref() == Some(&node.path));
+        Self {
+            view,
+            coloring,
+            current,
+            groups,
+            node_colors,
+            labelled,
+            current_node,
+        }
+    }
 }
 
 impl Editor {
@@ -585,6 +639,8 @@ impl Editor {
             camera: Camera::default(),
             pan: None,
             focus,
+            center: None,
+            derived: Default::default(),
             _task: None,
         });
         cx.notify();
@@ -626,12 +682,22 @@ impl Editor {
         let Some(index) = link_index(&root, true, cx) else {
             return;
         };
-        let center = self
-            .file_path
-            .as_ref()
-            .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()));
         let Some(graph) = self.graph.as_mut() else {
             return;
+        };
+        let center = match &self.file_path {
+            None => {
+                graph.center = None;
+                None
+            }
+            Some(path) => match &graph.center {
+                Some((known, canonical)) if known == path => Some(canonical.clone()),
+                _ => {
+                    let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    graph.center = Some((path.clone(), canonical.clone()));
+                    Some(canonical)
+                }
+            },
         };
         let filter = GraphFilter {
             query: graph.filter_input.read(cx).value().trim().to_string(),
@@ -650,14 +716,34 @@ impl Editor {
         if unchanged {
             return;
         }
+        // Typing in the filter waits for a pause: each keystroke used to
+        // start a full layout that could not be stopped. A newer change
+        // drops this task while it still waits.
+        let only_filter_changed =
+            graph
+                .source
+                .as_ref()
+                .is_some_and(|(known, known_center, local, known_filter)| {
+                    Arc::ptr_eq(known, &index)
+                        && *known_center == center
+                        && *local == graph.local
+                        && *known_filter != filter
+                });
         graph.source = Some((index.clone(), center.clone(), graph.local, filter.clone()));
         let local = graph.local;
         let previous = graph.view.clone();
-        let build = cx.background_executor().spawn(async move {
-            graph_view(&index, center.as_ref(), local, &filter, previous.as_ref())
-        });
         graph._task = Some(cx.spawn(async move |this, cx| {
-            let view = build.await;
+            if only_filter_changed {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(200))
+                    .await;
+            }
+            let view = cx
+                .background_executor()
+                .spawn(async move {
+                    graph_view(&index, center.as_ref(), local, &filter, previous.as_ref())
+                })
+                .await;
             let _ = this.update(cx, |editor, cx| {
                 if let Some(graph) = editor.graph.as_mut()
                     && !graph
@@ -685,10 +771,10 @@ impl Editor {
         let d = &theme.dimensions;
         let t = &theme.typography;
         let strings = cx.global::<I18nManager>().strings().clone();
-        let current = self
-            .file_path
+        let current = graph
+            .center
             .as_ref()
-            .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()));
+            .map(|(_, canonical)| canonical.clone());
 
         let toggle = |id: &'static str, label: String, active: bool, local: bool| {
             div()
@@ -808,6 +894,15 @@ impl Editor {
             );
 
         let body = match graph.view.as_ref() {
+            // Neither a folder nor a saved note: there are no notes to read.
+            None if self.workspace.folder.is_none() && self.file_path.is_none() => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(c.text_placeholder)
+                .child(strings.graph_empty.clone())
+                .into_any_element(),
             None => div()
                 .flex_1()
                 .flex()
@@ -887,20 +982,30 @@ impl Editor {
     ) -> AnyElement {
         let c = &theme.colors;
         let t = &theme.typography;
-        let groups = graph_groups(&view, coloring);
-        let group_color = groups
-            .iter()
-            .map(|(name, _, color)| (name.clone(), *color))
-            .collect::<HashMap<_, _>>();
-        let node_colors = view
-            .nodes
-            .iter()
-            .map(|node| {
-                coloring
-                    .group(node)
-                    .and_then(|group| group_color.get(group).copied())
+        let derived = self
+            .graph
+            .as_ref()
+            .map(|graph| {
+                let mut cached = graph.derived.borrow_mut();
+                match cached.as_ref() {
+                    Some(known)
+                        if Arc::ptr_eq(&known.view, &view)
+                            && known.coloring == coloring
+                            && known.current == current =>
+                    {
+                        known.clone()
+                    }
+                    _ => {
+                        let fresh =
+                            Rc::new(GraphDerived::new(view.clone(), coloring, current.clone()));
+                        *cached = Some(fresh.clone());
+                        fresh
+                    }
+                }
             })
-            .collect::<Vec<_>>();
+            .unwrap_or_else(|| Rc::new(GraphDerived::new(view.clone(), coloring, current)));
+        let groups = &derived.groups;
+        let paint_derived = derived.clone();
         let linked = hovered
             .map(|node| {
                 view.edges
@@ -913,10 +1018,7 @@ impl Editor {
                     .collect::<HashSet<_>>()
             })
             .unwrap_or_default();
-        let current_node = view
-            .nodes
-            .iter()
-            .position(|node| current.as_ref() == Some(&node.path));
+        let current_node = derived.current_node;
         let (canvas_bounds, camera) = self
             .graph
             .as_ref()
@@ -944,8 +1046,17 @@ impl Editor {
                         if touches != lit {
                             continue;
                         }
-                        builder.move_to(graph_point(bounds, camera.apply(view.positions[left])));
-                        builder.line_to(graph_point(bounds, camera.apply(view.positions[right])));
+                        let (from, to) = (
+                            camera.apply(view.positions[left]),
+                            camera.apply(view.positions[right]),
+                        );
+                        // Both ends beyond the same edge of the view: the
+                        // line cannot cross it.
+                        if edge_outside_view(from, to) {
+                            continue;
+                        }
+                        builder.move_to(graph_point(bounds, from));
+                        builder.line_to(graph_point(bounds, to));
                         any = true;
                     }
                     if any && let Ok(path) = builder.build() {
@@ -971,7 +1082,7 @@ impl Editor {
                     let color = if is_current || lit {
                         highlight
                     } else {
-                        node_colors[index].unwrap_or(dot_color)
+                        paint_derived.node_colors[index].unwrap_or(dot_color)
                     };
                     window.paint_quad(
                         fill(dot_bounds(centre, size), color).corner_radii(px(size / 2.0)),
@@ -984,9 +1095,7 @@ impl Editor {
         .left_0()
         .size_full();
 
-        let mut by_degree = (0..view.nodes.len()).collect::<Vec<_>>();
-        by_degree.sort_by(|left, right| view.nodes[*right].degree.cmp(&view.nodes[*left].degree));
-        let labelled = by_degree.into_iter().take(15).collect::<HashSet<_>>();
+        let labelled = &derived.labelled;
         // Zoomed in far enough that few notes are in view, every one of
         // them gets its label.
         let visible = (0..view.nodes.len())
@@ -1254,6 +1363,16 @@ impl Camera {
 }
 
 /// Whether a view position is (about) in the visible area.
+/// Whether a line between two view points lies entirely beyond one side of
+/// the view (with the same margin as [`camera_shows`]).
+fn edge_outside_view(from: (f32, f32), to: (f32, f32)) -> bool {
+    const MARGIN: f32 = 0.1;
+    (from.0 < -MARGIN && to.0 < -MARGIN)
+        || (from.0 > 1.0 + MARGIN && to.0 > 1.0 + MARGIN)
+        || (from.1 < -MARGIN && to.1 < -MARGIN)
+        || (from.1 > 1.0 + MARGIN && to.1 > 1.0 + MARGIN)
+}
+
 fn camera_shows((x, y): (f32, f32)) -> bool {
     const MARGIN: f32 = 0.1;
     (-MARGIN..=1.0 + MARGIN).contains(&x) && (-MARGIN..=1.0 + MARGIN).contains(&y)
@@ -1604,6 +1723,17 @@ mod tests {
         assert_eq!(filtered("path:kaffee bohnen", true), ["Bohnen"]);
         // Notes without links can be hidden.
         assert_eq!(filtered("", false), ["Bohnen", "Espresso", "Theke"]);
+    }
+
+    #[test]
+    fn edges_beyond_one_side_of_the_view_are_skipped() {
+        use super::edge_outside_view;
+        assert!(edge_outside_view((-0.5, 0.2), (-0.3, 0.9)));
+        assert!(edge_outside_view((0.2, 1.4), (0.8, 1.2)));
+        // Crossing the view, or with one end inside, it is drawn.
+        assert!(!edge_outside_view((-0.5, 0.5), (1.5, 0.5)));
+        assert!(!edge_outside_view((0.5, 0.5), (3.0, 3.0)));
+        assert!(!edge_outside_view((-0.5, 1.5), (1.5, -0.5)));
     }
 
     #[test]
