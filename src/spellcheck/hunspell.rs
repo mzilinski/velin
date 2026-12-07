@@ -76,8 +76,11 @@ pub(crate) fn download(tag: &str) -> anyhow::Result<()> {
     };
     let dir = dictionary_dir().context("no configuration directory")?;
     std::fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    // A stalled server must not hang the download forever.
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("Velin/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(120))
         .build()?;
     let (aff_path, dic_path) = dictionary_paths(&dir, tag);
     for (file, path) in [("index.aff", &aff_path), ("index.dic", &dic_path)] {
@@ -87,7 +90,23 @@ pub(crate) fn download(tag: &str) -> anyhow::Result<()> {
             .send()
             .and_then(|response| response.error_for_status())
             .with_context(|| format!("failed to download {url}"))?;
-        let bytes = response.bytes()?;
+        // Dictionaries are a few MB; anything far larger is not one.
+        const MAX_DICTIONARY_BYTES: u64 = 64 * 1024 * 1024;
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_DICTIONARY_BYTES)
+        {
+            bail!("{url} is larger than {MAX_DICTIONARY_BYTES} bytes");
+        }
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(response, MAX_DICTIONARY_BYTES + 1),
+            &mut bytes,
+        )
+        .with_context(|| format!("failed to download {url}"))?;
+        if bytes.len() as u64 > MAX_DICTIONARY_BYTES {
+            bail!("{url} is larger than {MAX_DICTIONARY_BYTES} bytes");
+        }
         // Write to a temporary name first so a broken download never leaves a
         // half-written dictionary that looks installed.
         let partial = path.with_extension("part");
