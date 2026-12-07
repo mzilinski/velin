@@ -57,7 +57,8 @@ pub(super) struct PaletteState {
     pub(super) mode: PaletteMode,
     input: Entity<SingleLineInput>,
     root: Option<PathBuf>,
-    /// Quick Open candidates, collected once when the palette opens.
+    /// Quick Open candidates (the folder's notes and, for Quick Open, the
+    /// recent files), collected once in the background when it opens.
     files: Vec<PathBuf>,
     pub(super) items: Vec<PaletteItem>,
     pub(super) selected: usize,
@@ -72,6 +73,7 @@ pub(super) struct PaletteState {
     pub(super) error: Option<String>,
     _subscription: Subscription,
     _search: Option<Task<()>>,
+    _load: Option<Task<()>>,
 }
 
 /// Every Markdown file below `root`, skipping hidden and build directories.
@@ -429,12 +431,43 @@ impl Editor {
             PaletteMode::InsertTemplate => self.templates_folder(),
             _ => self.workspace_root(),
         };
-        let files = match (mode, root.as_ref()) {
-            (PaletteMode::QuickOpen | PaletteMode::InsertTemplate, Some(root)) => {
-                collect_markdown_files(root)
-            }
-            _ => Vec::new(),
-        };
+        // Walking a folder of thousands of notes, and checking the recent
+        // files, happens off the UI thread; the list fills in when done.
+        let load =
+            matches!(mode, PaletteMode::QuickOpen | PaletteMode::InsertTemplate).then(|| {
+                let folder = root.clone();
+                let with_recent = mode == PaletteMode::QuickOpen;
+                let collect = cx.background_executor().spawn(async move {
+                    let mut files = folder
+                        .as_deref()
+                        .map(collect_markdown_files)
+                        .unwrap_or_default();
+                    if with_recent {
+                        let mut known = files
+                            .iter()
+                            .cloned()
+                            .collect::<std::collections::HashSet<_>>();
+                        for recent in crate::config::read_recent_files().unwrap_or_default() {
+                            if recent.is_file() && known.insert(recent.clone()) {
+                                files.push(recent);
+                            }
+                        }
+                    }
+                    files
+                });
+                cx.spawn(async move |this, cx| {
+                    let files = collect.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(palette) = this.palette.as_mut()
+                            && palette.mode == mode
+                        {
+                            palette.files = files;
+                            this.refresh_palette(cx);
+                        }
+                    });
+                })
+            });
+        let files = Vec::new();
         window.focus(&input.focus_handle(cx), cx);
         self.palette = Some(PaletteState {
             mode,
@@ -451,6 +484,7 @@ impl Editor {
             error: None,
             _subscription: subscription,
             _search: None,
+            _load: load,
         });
         self.refresh_palette(cx);
     }
@@ -474,15 +508,8 @@ impl Editor {
         match palette.mode {
             PaletteMode::QuickOpen | PaletteMode::InsertTemplate => {
                 let root = palette.root.clone();
-                let mut candidates = palette.files.clone();
-                // Recent files outside the folder are offered too.
-                if palette.mode == PaletteMode::QuickOpen {
-                    for recent in crate::config::read_recent_files().unwrap_or_default() {
-                        if recent.is_file() && !candidates.contains(&recent) {
-                            candidates.push(recent);
-                        }
-                    }
-                }
+                // Recent files outside the folder are among the files.
+                let candidates = palette.files.clone();
                 let mut scored = candidates
                     .into_iter()
                     .filter_map(|path| {

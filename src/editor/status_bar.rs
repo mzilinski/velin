@@ -18,7 +18,16 @@ pub(super) struct StatusBarState {
     pub mode_hovered: bool,
     /// ID of the hovered configured button, if any.
     custom_button_hovered: Option<String>,
+    /// The document's word count and when it was taken: counting means
+    /// serializing the whole document, too much for every frame.
+    word_count: Option<(std::time::Instant, usize)>,
+    /// Redraws once the shown count may be stale, so it catches up after
+    /// the last keystroke.
+    word_count_refresh: Option<Task<()>>,
 }
+
+/// How old a shown word count may get while the document is redrawn.
+const WORD_COUNT_MAX_AGE: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// A ready update gets a minimal bar even when normal status items are hidden.
 fn effective_preferences(
@@ -117,8 +126,7 @@ impl Editor {
         right_items.push(render_line_ending(self.line_ending(), theme, cx));
 
         if prefs.show_word_count {
-            let text = self.serialized_document_text(cx);
-            let total_count = count_words(&text);
+            let total_count = self.document_word_count(cx);
             let selection_count = self.selected_markdown_text(cx).as_deref().map(count_words);
             right_items.push(render_word_count(
                 selection_count,
@@ -330,6 +338,32 @@ fn render_cursor((line, col): (usize, usize), theme: &Theme) -> AnyElement {
 }
 
 /// Renders total words and, when present, selected words.
+impl Editor {
+    /// The document's word count, recounted at most every
+    /// [`WORD_COUNT_MAX_AGE`]; a younger count is reused and a redraw
+    /// scheduled for when it may be stale.
+    fn document_word_count(&mut self, cx: &mut Context<Self>) -> usize {
+        if let Some((taken, count)) = self.status_bar.word_count
+            && taken.elapsed() < WORD_COUNT_MAX_AGE
+        {
+            if self.status_bar.word_count_refresh.is_none() {
+                let wait = WORD_COUNT_MAX_AGE.saturating_sub(taken.elapsed());
+                self.status_bar.word_count_refresh = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.status_bar.word_count_refresh = None;
+                        cx.notify();
+                    });
+                }));
+            }
+            return count;
+        }
+        let count = count_words(&self.serialized_document_text(cx));
+        self.status_bar.word_count = Some((std::time::Instant::now(), count));
+        count
+    }
+}
+
 fn render_word_count(
     selection_count: Option<usize>,
     total_count: usize,

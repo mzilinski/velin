@@ -60,16 +60,43 @@ impl SpellChecker {
         if languages.is_empty() {
             languages.extend(sys_locale::get_locale());
         }
-        cx.set_global(Self::for_languages(languages));
+        Self::install(cx, languages);
     }
 
-    fn for_languages(languages: Vec<String>) -> Self {
-        let backend = create_backend(&languages);
-        Self {
-            languages,
-            backend,
+    /// Switches to `languages`. Their dictionaries are parsed in the
+    /// background (a large one takes long enough to freeze the window);
+    /// until they are ready nothing is marked.
+    fn install(cx: &mut App, languages: Vec<String>) {
+        cx.set_global(Self {
+            languages: languages.clone(),
+            backend: None,
             cache: HashMap::new(),
-        }
+        });
+        let tags = languages.clone();
+        let load = cx
+            .background_executor()
+            .spawn(async move { hunspell::load(&tags) });
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let loaded = load.await;
+            cx.update(move |cx| {
+                // Switched to other languages meanwhile: theirs will come.
+                if cx
+                    .try_global::<Self>()
+                    .is_none_or(|checker| checker.languages != languages)
+                {
+                    return;
+                }
+                let backend: Option<Box<dyn SpellBackend>> = match loaded {
+                    Some(loaded) => Some(Box::new(hunspell::HunspellBackend::from_loaded(loaded))),
+                    None => platform_backend(&languages),
+                };
+                let checker = cx.global_mut::<Self>();
+                checker.backend = backend;
+                checker.cache.clear();
+                cx.refresh_windows();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn languages(cx: &App) -> Vec<String> {
@@ -89,13 +116,13 @@ impl SpellChecker {
         let mut languages = Self::languages(cx);
         if let Some(index) = languages.iter().position(|active| *active == tag) {
             languages.remove(index);
-            cx.set_global(Self::for_languages(languages.clone()));
+            Self::install(cx, languages.clone());
             done(cx, Ok(languages));
             return;
         }
         if hunspell::is_installed(&tag) {
             languages.push(tag);
-            cx.set_global(Self::for_languages(languages.clone()));
+            Self::install(cx, languages.clone());
             done(cx, Ok(languages));
             return;
         }
@@ -111,7 +138,7 @@ impl SpellChecker {
                     if !languages.contains(&tag) {
                         languages.push(tag);
                     }
-                    cx.set_global(Self::for_languages(languages.clone()));
+                    Self::install(cx, languages.clone());
                     done(cx, Ok(languages));
                 }
                 Err(err) => done(cx, Err(err)),
@@ -166,15 +193,6 @@ impl SpellChecker {
         }
         checker.cache.clear();
     }
-}
-
-/// Hunspell for every installed active language; otherwise the platform
-/// checker for the first language it supports.
-fn create_backend(languages: &[String]) -> Option<Box<dyn SpellBackend>> {
-    if let Some(backend) = hunspell::HunspellBackend::new(languages) {
-        return Some(Box::new(backend));
-    }
-    platform_backend(languages)
 }
 
 #[cfg(windows)]
