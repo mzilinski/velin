@@ -4688,3 +4688,27 @@ async fn folding_a_callout_over_the_caret_keeps_it_folded(cx: &mut TestAppContex
         assert_eq!(editor.active_entity_id, Some(callout.entity_id()))
     });
 }
+
+/// A callout turned into another block forgets its fold marker, written
+/// type and folded state.
+#[gpui::test]
+async fn converted_callouts_forget_their_callout_state(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let source = "> [!faq]- Frage\n> Antwort\n";
+    let (editor, cx) =
+        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, source.to_string(), None));
+    redraw(cx);
+    let callout = editor.read_with(cx, |editor, _| {
+        editor.document.first_root().unwrap().clone()
+    });
+    callout.read_with(cx, |block, _| {
+        assert!(block.callout_collapsed);
+        assert!(block.record.callout_fold.is_some());
+    });
+    callout.update(cx, |block, cx| block.convert_to_paragraph(cx));
+    callout.read_with(cx, |block, _| {
+        assert!(!block.callout_collapsed);
+        assert_eq!(block.record.callout_fold, None);
+        assert_eq!(block.record.callout_marker, None);
+    });
+}

@@ -500,6 +500,14 @@ impl Block {
 
     /// Reconciles editing mode with block kind unless source mode is explicit.
     pub(crate) fn sync_edit_mode_from_kind(&mut self) {
+        // Every kind change passes here: a block that stopped being a
+        // callout forgets its fold marker, written type and folded state,
+        // so they cannot resurface if it becomes a callout again.
+        if !self.kind().is_callout() {
+            self.record.callout_fold = None;
+            self.record.callout_marker = None;
+            self.callout_collapsed = false;
+        }
         if self.table_cell_position.is_some() {
             self.edit_mode = EditMode::RenderedRich;
             self.show_source_line_numbers = false;
