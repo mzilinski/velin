@@ -3,7 +3,7 @@
 //! caret. Reads Obsidian's `.obsidian/daily-notes.json` (folder, date
 //! format, template) so an existing vault keeps its layout.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use chrono::{Datelike, Local, NaiveDateTime, Timelike};
 use gpui::*;
@@ -14,6 +14,16 @@ use crate::i18n::I18nManager;
 const DEFAULT_FORMAT: &str = "YYYY-MM-DD";
 const DEFAULT_TIME_FORMAT: &str = "HH:mm";
 const DEFAULT_TEMPLATES_FOLDER: &str = "Templates";
+
+/// `path` if it stays inside the vault: relative, without `..`. The
+/// settings come from `.obsidian/*.json`, which a shared or downloaded vault
+/// brings along; they must not point Velin at files outside it.
+fn inside_vault(path: String) -> Option<String> {
+    Path::new(&path)
+        .components()
+        .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+        .then_some(path)
+}
 
 /// Where daily notes live and how they start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,13 +65,13 @@ impl DailyNotesConfig {
         };
         let format = field("format");
         Self {
-            folder: field("folder"),
+            folder: inside_vault(field("folder")).unwrap_or_default(),
             format: if format.is_empty() {
                 DEFAULT_FORMAT.to_string()
             } else {
                 format
             },
-            template: field("template"),
+            template: inside_vault(field("template")).unwrap_or_default(),
         }
     }
 
@@ -72,8 +82,13 @@ impl DailyNotesConfig {
             path.push(&self.folder);
         }
         // `/` in the format nests notes in folders, as in Obsidian.
-        for part in format_moment(&self.format, now).split('/') {
-            if !part.is_empty() {
+        // `..` (or a drive or root) from a literal `[..]` cannot leave it.
+        for part in format_moment(&self.format, now).split(['/', '\\']) {
+            if !part.is_empty()
+                && Path::new(part)
+                    .components()
+                    .all(|component| matches!(component, Component::Normal(_)))
+            {
                 path.push(part);
             }
         }
@@ -246,6 +261,7 @@ pub(crate) fn templates_folder(root: &Path) -> PathBuf {
                 .map(|folder| folder.trim().trim_matches('/').to_string())
         })
         .filter(|folder| !folder.is_empty())
+        .and_then(inside_vault)
         .unwrap_or_else(|| DEFAULT_TEMPLATES_FOLDER.to_string());
     root.join(folder)
 }
@@ -367,6 +383,31 @@ mod tests {
             ),
             "# Note\n2026-03-05 09:07 Thursday 09 {{other}} {{"
         );
+    }
+
+    #[test]
+    fn obsidian_settings_cannot_leave_the_vault() {
+        let dir = std::env::temp_dir().join(format!("velin-daily-{}", uuid::Uuid::new_v4()));
+        let root = dir.join("vault");
+        std::fs::create_dir_all(root.join(".obsidian")).unwrap();
+        std::fs::write(
+            root.join(".obsidian/daily-notes.json"),
+            r#"{"folder":"../../outside","format":"[..]/[..]/YYYY","template":"Templates/../../x"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".obsidian/templates.json"),
+            r#"{"folder":"../secrets"}"#,
+        )
+        .unwrap();
+
+        let config = DailyNotesConfig::load(&root);
+        assert_eq!(config.folder, "");
+        assert_eq!(config.template, "");
+        assert_eq!(config.template_path(&root), None);
+        assert_eq!(config.note_path(&root, now()), root.join("2026.md"));
+        assert_eq!(templates_folder(&root), root.join("Templates"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
