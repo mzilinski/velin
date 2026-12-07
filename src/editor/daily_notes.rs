@@ -81,17 +81,27 @@ impl DailyNotesConfig {
         if !self.folder.is_empty() {
             path.push(&self.folder);
         }
-        // `/` in the format nests notes in folders, as in Obsidian.
-        // `..` (or a drive or root) from a literal `[..]` cannot leave it.
-        for part in format_moment(&self.format, now).split(['/', '\\']) {
-            if !part.is_empty()
-                && Path::new(part)
-                    .components()
-                    .all(|component| matches!(component, Component::Normal(_)))
-            {
-                path.push(part);
-            }
+        // `/` in the format nests notes in folders, as in Obsidian. `..`
+        // (or a drive or root) from a literal `[..]` cannot leave the vault.
+        let parts = |format: &str| {
+            format_moment(format, now)
+                .split(['/', '\\'])
+                .filter(|part| {
+                    !part.is_empty()
+                        && Path::new(part)
+                            .components()
+                            .all(|component| matches!(component, Component::Normal(_)))
+                })
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        // A format that names no file (`[..]` alone) would make the folder
+        // itself the note, or `<vault>.md` beside the vault: use the default.
+        let mut parts = parts(&self.format);
+        if parts.is_empty() {
+            parts = parts_default(now);
         }
+        path.extend(parts);
         path.set_extension("md");
         path
     }
@@ -246,6 +256,11 @@ pub(crate) fn ensure_note(
     }
     std::fs::write(path, text)?;
     Ok(true)
+}
+
+/// The file name parts of the default format for `now`.
+fn parts_default(now: NaiveDateTime) -> Vec<String> {
+    vec![format_moment(DEFAULT_FORMAT, now)]
 }
 
 /// The templates folder of the vault: Obsidian's `.obsidian/templates.json`
@@ -407,6 +422,15 @@ mod tests {
         assert_eq!(config.template_path(&root), None);
         assert_eq!(config.note_path(&root, now()), root.join("2026.md"));
         assert_eq!(templates_folder(&root), root.join("Templates"));
+
+        // A format naming no file stays a note inside the vault.
+        std::fs::write(
+            root.join(".obsidian/daily-notes.json"),
+            r#"{"format":"[..]"}"#,
+        )
+        .unwrap();
+        let path = DailyNotesConfig::load(&root).note_path(&root, now());
+        assert_eq!(path, root.join("2026-03-05.md"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
