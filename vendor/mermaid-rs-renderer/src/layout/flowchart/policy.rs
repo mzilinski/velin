@@ -64,6 +64,9 @@ pub(in crate::layout) fn apply_initial_config_heuristics(
 
 /// Velin: shortest distance between ER entity ranks (see below).
 const ER_MIN_RANK_SPACING: f32 = 80.0;
+/// Velin: room for the end symbols at both ends of an ER line, beside a
+/// label that sits along it (left to right).
+const ER_END_SYMBOLS_ROOM: f32 = 48.0;
 
 pub(in crate::layout) fn apply_measured_spacing_heuristics(
     graph: &Graph,
@@ -90,6 +93,20 @@ pub(in crate::layout) fn apply_measured_spacing_heuristics(
         // ~20 px at each end) beside its centred label; on shorter lines the
         // label covered them.
         config.rank_spacing = config.rank_spacing.max(ER_MIN_RANK_SPACING);
+        // Left to right the ranks lie side by side, so the gap has to take
+        // the widest label along the line as well, not only the symbols.
+        if matches!(
+            graph.direction,
+            crate::ir::Direction::LeftRight | crate::ir::Direction::RightLeft
+        ) {
+            let widest_label = graph
+                .edges
+                .iter()
+                .filter_map(|edge| edge.label.as_deref())
+                .map(|label| super::super::text::measure_label(label, theme, config).width)
+                .fold(0.0, f32::max);
+            config.rank_spacing = config.rank_spacing.max(widest_label + ER_END_SYMBOLS_ROOM);
+        }
     }
 
     if graph.kind != DiagramKind::Flowchart {

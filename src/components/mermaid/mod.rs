@@ -129,7 +129,13 @@ impl MermaidPalette {
         }
         .map(str::to_string)
         .to_vec();
-        layout.mindmap.section_line_colors = branches.clone();
+        // The branch lines in a stronger tone of their node's colour: in
+        // the fill's own tone, pale on a light page, they hardly showed.
+        let toward = if self.dark { 0xffffff } else { 0x000000 };
+        layout.mindmap.section_line_colors = branches
+            .iter()
+            .map(|fill| mix_hex(fill, toward, if self.dark { 0.25 } else { 0.35 }))
+            .collect();
         layout.mindmap.section_colors = branches;
         layout.mindmap.section_label_colors = vec![self.text.clone()];
         layout.mindmap.root_fill = Some(self.secondary_fill.clone());
@@ -195,7 +201,22 @@ const PIE_COLORS_LIGHT: [&str; 12] = [
 
 /// Bumped when Velin changes rendered SVGs itself, so cached diagrams from
 /// an older Velin are rendered again.
-const RENDER_REVISION: u32 = 6;
+const RENDER_REVISION: u32 = 7;
+
+/// `hex` (`#rrggbb`) moved by `amount` (0–1) towards the colour `toward`
+/// (`0xrrggbb`); `hex` unchanged when it does not parse.
+fn mix_hex(hex: &str, toward: u32, amount: f32) -> String {
+    let Some(value) = hex
+        .strip_prefix('#')
+        .filter(|digits| digits.len() == 6)
+        .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+    else {
+        return hex.to_string();
+    };
+    let mut over = gpui::rgb(toward);
+    over.a = amount.clamp(0.0, 1.0);
+    css_hex_over(over.into(), gpui::rgb(value).into())
+}
 
 /// Formats `color` as opaque `#rrggbb`, compositing it over `background`
 /// when it is translucent.
@@ -1242,8 +1263,13 @@ mod tests {
         let layout = dark_palette().renderer_layout();
         assert_eq!(layout.mindmap.section_colors[0], PIE_COLORS_DARK[0]);
         assert_eq!(layout.mindmap.section_label_colors.len(), 1);
+        // Lines stand out from their node's fill: lighter on dark pages.
+        assert_ne!(layout.mindmap.section_line_colors[0], PIE_COLORS_DARK[0]);
+        assert_eq!(mix_hex("#3d6fa5", 0xffffff, 0.0), "#3d6fa5");
+        assert_eq!(mix_hex("#000000", 0xffffff, 0.5), "#808080");
         let light = MermaidPalette::from_theme(&Theme::light_theme()).renderer_layout();
         assert_eq!(light.mindmap.section_colors[0], PIE_COLORS_LIGHT[0]);
+        assert_ne!(light.mindmap.section_line_colors[0], PIE_COLORS_LIGHT[0]);
     }
 
     #[test]
@@ -1262,5 +1288,29 @@ mod tests {
         let length = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
         // The label (about 28 px) plus up to 20 px of symbols at each end.
         assert!(length >= 70.0, "line of {length} px");
+    }
+
+    #[test]
+    fn er_lines_left_to_right_fit_long_labels_and_symbols() {
+        let source =
+            "erDiagram\n    direction LR\n    KUNDE ||--o{ BESTELLUNG : \"gibt regelmäßig auf\"";
+        let graph = mermaid_rs_renderer::parse_mermaid(source)
+            .expect("parses")
+            .graph;
+        let layout = mermaid_rs_renderer::compute_layout(
+            &graph,
+            &mermaid_rs_renderer::Theme::modern(),
+            &mermaid_rs_renderer::LayoutConfig::default(),
+        );
+        let edge = &layout.edges[0];
+        let points = &edge.points;
+        let (start, end) = (points[0], points[points.len() - 1]);
+        let length = (end.0 - start.0).abs();
+        let label = edge.label.as_ref().expect("labelled").width;
+        // The label along the line, plus up to 20 px of symbols at each end.
+        assert!(
+            length >= label + 40.0,
+            "line of {length} px, label {label} px"
+        );
     }
 }
