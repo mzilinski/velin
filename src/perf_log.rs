@@ -5,7 +5,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,13 @@ use gpui::App;
 const SPAN_THRESHOLD: Duration = Duration::from_millis(15);
 /// The UI thread counts as stalled when its heartbeat is older than this.
 const STALL_THRESHOLD: Duration = Duration::from_millis(250);
-const HEARTBEAT: Duration = Duration::from_millis(50);
+const HEARTBEAT: Duration = Duration::from_millis(100);
+/// Heartbeat while Velin is in the background, where stalls are not
+/// reported anyway: an idle app should not wake up ten times a second.
+const BACKGROUND_HEARTBEAT: Duration = Duration::from_secs(1);
+/// Right after start no window is active yet (macOS activates the app a
+/// moment later); stalls then are still Velin's own.
+const STARTUP_GRACE: Duration = Duration::from_secs(2);
 /// A log larger than this is started afresh at launch.
 const MAX_LOG_SIZE: u64 = 2 * 1024 * 1024;
 
@@ -119,8 +125,10 @@ fn millis_since(origin: Instant) -> u64 {
 enum WatchEvent {
     /// No heartbeat for `age` ms.
     Stalled { age: u64 },
-    /// Beating again after about `after` ms.
-    Freed { after: u64 },
+    /// Beating again after about `after` ms. `backgrounded` when Velin was
+    /// no longer active at that beat: the user switched away during the
+    /// stall, and part of it may be App Nap rather than Velin.
+    Freed { after: u64, backgrounded: bool },
 }
 
 /// The watchdog's view of the heartbeat. A stall that starts while Velin is
@@ -146,6 +154,7 @@ impl Watch {
                 self.stalled_since = None;
                 reported.then(|| WatchEvent::Freed {
                     after: beat.saturating_sub(since),
+                    backgrounded: !active,
                 })
             }
             _ => None,
@@ -156,8 +165,10 @@ impl Watch {
 /// Starts the heartbeat on the UI thread and the watchdog thread that logs
 /// every stall of it.
 pub(crate) fn start(cx: &mut App) {
-    static HEARTBEAT_AT: AtomicU64 = AtomicU64::new(0);
-    static ACTIVE: AtomicBool = AtomicBool::new(true);
+    // The last beat in ms since start, shifted left by one, with whether
+    // Velin was active in the low bit: one atomic, so the watchdog never
+    // pairs a new beat with an old activity (or the reverse).
+    static BEAT: AtomicU64 = AtomicU64::new(1);
     let origin = Instant::now();
     note(format!(
         "--- Velin {} gestartet (Protokoll: {}) ---",
@@ -171,10 +182,19 @@ pub(crate) fn start(cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             // A window of Velin has the focus only while it is the active app.
-            let active = cx.update(|cx| cx.active_window().is_some());
-            ACTIVE.store(active, Ordering::Relaxed);
-            HEARTBEAT_AT.store(millis_since(origin), Ordering::Relaxed);
-            timer.timer(HEARTBEAT).await;
+            let active =
+                cx.update(|cx| cx.active_window().is_some()) || origin.elapsed() < STARTUP_GRACE;
+            BEAT.store(
+                (millis_since(origin) << 1) | u64::from(active),
+                Ordering::Release,
+            );
+            timer
+                .timer(if active {
+                    HEARTBEAT
+                } else {
+                    BACKGROUND_HEARTBEAT
+                })
+                .await;
         }
     })
     .detach();
@@ -184,12 +204,16 @@ pub(crate) fn start(cx: &mut App) {
         .spawn(move || {
             let mut watch = Watch::default();
             loop {
-                std::thread::sleep(HEARTBEAT);
-                let event = watch.check(
-                    millis_since(origin),
-                    HEARTBEAT_AT.load(Ordering::Relaxed),
-                    ACTIVE.load(Ordering::Relaxed),
-                );
+                // In the background, where nothing is reported, the
+                // watchdog sleeps as long as the heartbeat does.
+                let active = BEAT.load(Ordering::Acquire) & 1 == 1;
+                std::thread::sleep(if active {
+                    HEARTBEAT
+                } else {
+                    BACKGROUND_HEARTBEAT
+                });
+                let beat = BEAT.load(Ordering::Acquire);
+                let event = watch.check(millis_since(origin), beat >> 1, beat & 1 == 1);
                 let Some(event) = event else {
                     continue;
                 };
@@ -201,9 +225,18 @@ pub(crate) fn start(cx: &mut App) {
                     WatchEvent::Stalled { age } => {
                         format!("!! UI-Thread hängt (seit {age} ms), Schritt: {step}")
                     }
-                    WatchEvent::Freed { after } => {
+                    WatchEvent::Freed {
+                        after,
+                        backgrounded: false,
+                    } => {
                         format!("!! UI-Thread wieder frei nach ~{after} ms (zuletzt: {step})")
                     }
+                    WatchEvent::Freed {
+                        after,
+                        backgrounded: true,
+                    } => format!(
+                        "!! UI-Thread wieder frei nach ~{after} ms, inzwischen im Hintergrund (teils wohl App Nap; zuletzt: {step})"
+                    ),
                 });
             }
         });
@@ -224,7 +257,27 @@ mod watch_tests {
         assert_eq!(watch.check(450, 100, true), None);
         assert_eq!(
             watch.check(700, 650, true),
-            Some(WatchEvent::Freed { after: 550 })
+            Some(WatchEvent::Freed {
+                after: 550,
+                backgrounded: false
+            })
+        );
+    }
+
+    #[test]
+    fn a_stall_ending_in_the_background_is_marked_as_such() {
+        let mut watch = Watch::default();
+        assert_eq!(
+            watch.check(400, 100, true),
+            Some(WatchEvent::Stalled { age: 300 })
+        );
+        // The user switched away meanwhile (Cmd+Tab): App Nap may be part of it.
+        assert_eq!(
+            watch.check(1500, 1400, false),
+            Some(WatchEvent::Freed {
+                after: 1300,
+                backgrounded: true
+            })
         );
     }
 
