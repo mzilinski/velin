@@ -27,13 +27,27 @@ pub(crate) fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<(
         uuid::Uuid::new_v4().simple()
     ));
 
+    let existing = fs::metadata(&target).ok();
+    // A read-only file stays protected: the rename would replace it anyway.
+    if existing
+        .as_ref()
+        .is_some_and(|metadata| metadata.permissions().readonly())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("'{}' is read-only", target.display()),
+        ));
+    }
     let written = (|| {
-        let mut file = File::create(&temp)?;
+        let mut file = create_temp_file(&temp, existing.is_some())?;
+        // The target's permissions before any byte is written, so a private
+        // file is never readable by others, not even for a moment.
+        if let Some(metadata) = existing {
+            file.set_permissions(metadata.permissions())?;
+        }
         file.write_all(bytes)?;
         file.sync_all()?;
-        if let Ok(metadata) = fs::metadata(&target) {
-            fs::set_permissions(&temp, metadata.permissions())?;
-        }
+        drop(file);
         fs::rename(&temp, &target)
     })();
     match written {
@@ -51,6 +65,23 @@ pub(crate) fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<(
             fs::write(&target, bytes)
         }
     }
+}
+
+/// Creates the temporary file, never opening an existing one (or a symlink
+/// planted at its name). Replacing an existing file, it starts owner-only
+/// on Unix until that file's permissions are applied; a new file gets the
+/// default permissions, as `File::create` would give it.
+fn create_temp_file(temp: &Path, replaces_existing: bool) -> io::Result<File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if replaces_existing {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = replaces_existing;
+    options.open(temp)
 }
 
 /// The file a symlink finally points to; any other path as given.
@@ -115,6 +146,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "neu");
         let mode = std::fs::metadata(&real).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn read_only_files_are_not_replaced() {
+        let dir = temp_dir();
+        let file = dir.join("fest.md");
+        std::fs::write(&file, "alt").unwrap();
+        let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions.clone()).unwrap();
+        assert!(write_atomic(&file, "neu").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "alt");
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&file, permissions).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
