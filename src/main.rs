@@ -19,8 +19,8 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::*;
 
 mod app_identity;
-mod atomic_write;
 mod app_menu;
+mod atomic_write;
 mod clipboard;
 mod components;
 mod config;
@@ -178,7 +178,9 @@ fn main() {
                 println!();
                 println!("FILES:");
                 println!("    One or more markdown files to open. If no files are specified,");
-                println!("    opens an empty document. A folder is opened as the workspace folder.");
+                println!(
+                    "    opens an empty document. A folder is opened as the workspace folder."
+                );
                 return;
             }
             "--detach" | "-d" => {

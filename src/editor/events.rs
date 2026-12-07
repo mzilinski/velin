@@ -13,12 +13,12 @@ use futures::channel::oneshot;
 use gpui::*;
 
 use super::{Editor, ImagePastePrompt};
-use crate::config::{ImagePasteBehavior, read_app_preferences};
 use crate::components::{
     BlockEvent, BlockKind, BlockRecord, CollapsedCaretAffinity, IndentBlock, InlineTextTree,
     OutdentBlock, PastedImageSource, TableCellPosition, is_table_row_candidate,
     parse_root_table_region, parse_table_body_row,
 };
+use crate::config::{ImagePasteBehavior, read_app_preferences};
 
 impl Editor {
     /// Finds the focused block or table cell for unmodified Tab handling.
@@ -548,7 +548,10 @@ impl Editor {
                                         "pasted-image".to_string()
                                     }
                                 };
-                                format!("![{alt}]({})", super::images::markdown_link_destination(url))
+                                format!(
+                                    "![{alt}]({})",
+                                    super::images::markdown_link_destination(url)
+                                )
                             })
                             .collect::<Vec<_>>(),
                         None,

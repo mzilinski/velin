@@ -812,12 +812,9 @@ fn editors_allow_operation_except(
             continue;
         }
         let should_close = if let Some(host) = window.downcast::<EditorWindow>() {
-            host.update(cx, host_guard)
-                .unwrap_or(false)
+            host.update(cx, host_guard).unwrap_or(false)
         } else if let Some(window) = window.downcast::<Editor>() {
-            window
-                .update(cx, guard)
-                .unwrap_or(false)
+            window.update(cx, guard).unwrap_or(false)
         } else {
             continue;
         };
@@ -2438,9 +2435,7 @@ mod tests {
     #[test]
     fn applescript_string_literal_escapes_special_characters() {
         assert_eq!(
-            applescript_string_literal(
-                r#"/Applications/Velin "Test".app/Contents/MacOS/velin"#
-            ),
+            applescript_string_literal(r#"/Applications/Velin "Test".app/Contents/MacOS/velin"#),
             r#""/Applications/Velin \"Test\".app/Contents/MacOS/velin""#
         );
         assert_eq!(
