@@ -13,9 +13,6 @@ use semver::Version;
 /// Primary update manifest on the project's main branch.
 pub(crate) const GITHUB_CARGO_TOML_URL: &str =
     "https://raw.githubusercontent.com/mzilinski/velin/refs/heads/main/Cargo.toml";
-/// Mirror manifest queried only after the primary request times out.
-pub(crate) const GITEE_CARGO_TOML_URL: &str =
-    "https://raw.giteeusercontent.com/mzilinski/velin/raw/main/Cargo.toml";
 
 /// Maximum time to establish the manifest request's connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -33,10 +30,9 @@ const UPDATE_USER_AGENT: &str = concat!(
 /// Remote endpoint used to retrieve the published Velin manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateSource {
-    /// GitHub raw content endpoint.
+    /// GitHub raw content endpoint. (The Velotype-era Gitee mirror has no
+    /// Velin counterpart, so there is no fallback.)
     GitHub,
-    /// Gitee mirror endpoint, used only when GitHub times out.
-    Gitee,
 }
 
 impl UpdateSource {
@@ -44,7 +40,6 @@ impl UpdateSource {
     fn url(self) -> &'static str {
         match self {
             Self::GitHub => GITHUB_CARGO_TOML_URL,
-            Self::Gitee => GITEE_CARGO_TOML_URL,
         }
     }
 }
@@ -54,7 +49,6 @@ impl fmt::Display for UpdateSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::GitHub => f.write_str("GitHub"),
-            Self::Gitee => f.write_str("Gitee"),
         }
     }
 }
@@ -96,11 +90,6 @@ impl RemoteFetchFailure {
     /// Creates a timeout failure eligible for primary-to-mirror fallback.
     fn timeout(source: UpdateSource, detail: impl Into<String>) -> Self {
         Self::new(source, RemoteFetchFailureKind::Timeout, detail)
-    }
-
-    /// Returns whether the fetch was classified as a timeout.
-    fn is_timeout(&self) -> bool {
-        self.kind == RemoteFetchFailureKind::Timeout
     }
 }
 
@@ -158,14 +147,14 @@ pub(crate) struct UpdateVersionInfo {
     pub(crate) source: UpdateSource,
 }
 
-/// Performs a blocking SemVer update check, using Gitee only after a GitHub timeout.
+/// Performs a blocking SemVer update check against the GitHub manifest.
 pub(crate) fn check_latest_version(
     current_version: &str,
 ) -> Result<UpdateCheckResult, UpdateCheckError> {
     check_latest_version_with(current_version, fetch_remote_cargo_toml)
 }
 
-/// Runs the primary/mirror policy with a supplied blocking manifest fetcher.
+/// Runs the check with a supplied blocking manifest fetcher.
 fn check_latest_version_with<F>(
     current_version: &str,
     mut fetch: F,
@@ -173,14 +162,8 @@ fn check_latest_version_with<F>(
 where
     F: FnMut(UpdateSource) -> Result<String, RemoteFetchFailure>,
 {
-    match fetch(UpdateSource::GitHub) {
-        Ok(manifest) => compare_manifest_version(current_version, &manifest, UpdateSource::GitHub),
-        Err(error) if error.is_timeout() => {
-            let manifest = fetch(UpdateSource::Gitee).map_err(UpdateCheckError::Fetch)?;
-            compare_manifest_version(current_version, &manifest, UpdateSource::Gitee)
-        }
-        Err(error) => Err(UpdateCheckError::Fetch(error)),
-    }
+    let manifest = fetch(UpdateSource::GitHub).map_err(UpdateCheckError::Fetch)?;
+    compare_manifest_version(current_version, &manifest, UpdateSource::GitHub)
 }
 
 /// Parses both versions and reports whether the manifest is newer than this build.
@@ -334,30 +317,15 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_gitee_only_after_github_timeout() {
+    fn a_github_timeout_is_reported_without_a_second_request() {
         let calls = RefCell::new(Vec::new());
-        let result = check_latest_version_with("0.2.1", |source| {
+        let error = check_latest_version_with("0.2.1", |source| {
             calls.borrow_mut().push(source);
-            match source {
-                UpdateSource::GitHub => Err(RemoteFetchFailure::timeout(
-                    UpdateSource::GitHub,
-                    "timed out",
-                )),
-                UpdateSource::Gitee => Ok("[package]\nversion = \"0.2.2\"".to_string()),
-            }
+            Err(RemoteFetchFailure::timeout(source, "timed out"))
         })
-        .unwrap();
-
-        assert_eq!(
-            calls.into_inner(),
-            vec![UpdateSource::GitHub, UpdateSource::Gitee]
-        );
-        match result {
-            UpdateCheckResult::UpdateAvailable(info) => {
-                assert_eq!(info.source, UpdateSource::Gitee);
-            }
-            _ => panic!("expected an available update from Gitee"),
-        }
+        .expect_err("a timeout ends the check");
+        assert_eq!(calls.into_inner(), vec![UpdateSource::GitHub]);
+        assert!(matches!(error, UpdateCheckError::Fetch(_)));
     }
 
     #[test]

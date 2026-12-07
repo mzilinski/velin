@@ -104,7 +104,22 @@ impl ReqwestTransportHttpClient {
         let status = response.status();
         let version = response.version();
         let headers = response.headers().clone();
-        let bytes = response.bytes().await?;
+        // Images only: a server sending more (or lying about the length)
+        // is cut off instead of filling the memory.
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_IMAGE_RESPONSE_BYTES)
+        {
+            anyhow::bail!("image response larger than {MAX_IMAGE_RESPONSE_BYTES} bytes");
+        }
+        let mut response = response;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if bytes.len() as u64 + chunk.len() as u64 > MAX_IMAGE_RESPONSE_BYTES {
+                anyhow::bail!("image response larger than {MAX_IMAGE_RESPONSE_BYTES} bytes");
+            }
+            bytes.extend_from_slice(&chunk);
+        }
 
         let mut response_builder = http_client::Response::builder()
             .status(status)
@@ -115,6 +130,9 @@ impl ReqwestTransportHttpClient {
         Ok(response_builder.body(AsyncBody::from(bytes))?)
     }
 }
+
+/// Largest remote image accepted (64 MiB).
+const MAX_IMAGE_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Builds browser-like image headers, rejecting an invalid user-agent value.
 fn default_image_request_headers(user_agent: &str) -> anyhow::Result<HeaderMap> {
@@ -185,6 +203,41 @@ mod tests {
     };
 
     const TEST_USER_AGENT: &str = "VelinTest/1.0";
+
+    #[test]
+    fn image_http_bridge_refuses_oversized_responses() {
+        use gpui::http_client::{AsyncBody, HttpClient};
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            // Announces far more than any image; nothing needs to follow.
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\nabc",
+                super::MAX_IMAGE_RESPONSE_BYTES + 1
+            );
+        });
+        let client = super::ReqwestTransportHttpClient::new(TEST_USER_AGENT).unwrap();
+        let result = futures::executor::block_on(client.get(
+            &format!("http://{address}/huge.png"),
+            AsyncBody::default(),
+            true,
+        ));
+        assert!(result.is_err());
+        server.join().unwrap();
+    }
 
     #[test]
     fn image_http_bridge_decodes_gzip_responses() {

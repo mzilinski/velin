@@ -49,11 +49,16 @@ impl VelinConfigDirs {
         let root = dirs.config_dir().to_path_buf();
         // Settings of the Velotype era move over once, on the first start
         // that finds no Velin settings yet.
-        if let Some(legacy) = ProjectDirs::from("com", "manyougz", "Velotype")
-            && let Err(err) = migrate_legacy_config_dir(legacy.config_dir(), &root)
-        {
-            eprintln!("failed to take over the Velotype settings: {err:#}");
-        }
+        // Once per run: this is called for every settings access, and two
+        // threads must not copy the same files at once.
+        static MIGRATED: std::sync::Once = std::sync::Once::new();
+        MIGRATED.call_once(|| {
+            if let Some(legacy) = ProjectDirs::from("com", "manyougz", "Velotype")
+                && let Err(err) = migrate_legacy_config_dir(legacy.config_dir(), &root)
+            {
+                eprintln!("failed to take over the Velotype settings: {err:#}");
+            }
+        });
         Ok(Self { root })
     }
 
@@ -341,10 +346,14 @@ fn copy_missing_recursive(from: &Path, to: &Path, except: Option<&str>) -> anyho
             continue;
         }
         let target = to.join(entry.file_name());
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
+        // Symlinked files and folders (a themes folder kept elsewhere) are
+        // taken over with their content; dangling links are skipped.
+        let Ok(metadata) = std::fs::metadata(entry.path()) else {
+            continue;
+        };
+        if metadata.is_dir() {
             copy_missing_recursive(&entry.path(), &target, None)?;
-        } else if file_type.is_file() && !target.exists() {
+        } else if metadata.is_file() && !target.exists() {
             std::fs::copy(entry.path(), &target)
                 .with_context(|| format!("failed to copy '{}'", entry.path().display()))?;
         }
@@ -851,6 +860,26 @@ mod tests {
         let empty = root.join("fresh");
         assert!(!super::migrate_legacy_config_dir(&root.join("missing"), &empty).unwrap());
         assert!(!empty.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_velotype_files_are_taken_over() {
+        let root = std::env::temp_dir().join(format!("velin-migrate-{}", uuid::Uuid::new_v4()));
+        let legacy = root.join("legacy");
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(legacy.join("config.toml"), "").unwrap();
+        std::fs::write(elsewhere.join("mine.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, legacy.join("themes")).unwrap();
+        std::os::unix::fs::symlink(root.join("gone"), legacy.join("dangling")).unwrap();
+
+        let new = root.join("new");
+        assert!(super::migrate_legacy_config_dir(&legacy, &new).unwrap());
+        assert!(new.join("themes").join("mine.json").is_file());
+        assert!(!new.join("dangling").exists());
         let _ = std::fs::remove_dir_all(root);
     }
 
