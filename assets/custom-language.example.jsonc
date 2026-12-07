@@ -286,6 +286,7 @@
     "workspace_replace_done_message": "",
     "workspace_replace_skipped": "",
     "workspace_replace_failed": "",
+    "link_rewrite_changed_meanwhile": "",
     "preferences_shortcut_quick_open": "",
     "preferences_shortcut_search_workspace": "",
     "open_markdown_files_prompt": "",

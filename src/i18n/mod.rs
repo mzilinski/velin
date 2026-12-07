@@ -354,6 +354,7 @@ pub struct I18nStrings {
     pub workspace_replace_done_message: String,
     pub workspace_replace_skipped: String,
     pub workspace_replace_failed: String,
+    pub link_rewrite_changed_meanwhile: String,
     pub preferences_shortcut_quick_open: String,
     pub preferences_shortcut_search_workspace: String,
     /// Native file-dialog prompt for opening Markdown files.
@@ -1049,6 +1050,7 @@ struct I18nStringsDe {
     workspace_replace_done_message: Option<String>,
     workspace_replace_skipped: Option<String>,
     workspace_replace_failed: Option<String>,
+    link_rewrite_changed_meanwhile: Option<String>,
     preferences_shortcut_quick_open: Option<String>,
     preferences_shortcut_search_workspace: Option<String>,
     /// Optional native Markdown file-picker prompt.
@@ -1671,6 +1673,7 @@ const I18N_STRING_KEYS: &[&str] = &[
     "workspace_replace_done_message",
     "workspace_replace_skipped",
     "workspace_replace_failed",
+    "link_rewrite_changed_meanwhile",
     "preferences_shortcut_quick_open",
     "preferences_shortcut_search_workspace",
     "open_markdown_files_prompt",
@@ -2470,6 +2473,9 @@ impl I18nStringsDe {
             workspace_replace_failed: self
                 .workspace_replace_failed
                 .unwrap_or(defaults.workspace_replace_failed),
+            link_rewrite_changed_meanwhile: self
+                .link_rewrite_changed_meanwhile
+                .unwrap_or(defaults.link_rewrite_changed_meanwhile),
             preferences_shortcut_quick_open: self
                 .preferences_shortcut_quick_open
                 .unwrap_or(defaults.preferences_shortcut_quick_open),
@@ -3311,6 +3317,7 @@ impl I18nStrings {
             workspace_replace_done_message: "已替换 {files} 个文件中的 {matches} 处匹配。".into(),
             workspace_replace_skipped: "以下文件有未保存的更改，已跳过：".into(),
             workspace_replace_failed: "无法写入：".into(),
+            link_rewrite_changed_meanwhile: "检查后已被更改，未改动：".into(),
             preferences_shortcut_quick_open: "快速打开".into(),
             preferences_shortcut_search_workspace: "在文件夹中搜索".into(),
             open_markdown_files_prompt: "打开 Markdown 文件".into(),
@@ -3820,6 +3827,7 @@ impl I18nStrings {
             workspace_replace_done_message: "Replaced {matches} matches in {files} files.".into(),
             workspace_replace_skipped: "Skipped because they have unsaved changes:".into(),
             workspace_replace_failed: "Could not be written:".into(),
+            link_rewrite_changed_meanwhile: "Changed since they were checked, left alone:".into(),
             preferences_shortcut_quick_open: "Quick Open".into(),
             preferences_shortcut_search_workspace: "Search in Folder".into(),
             open_markdown_files_prompt: "Open Markdown Files".into(),
@@ -4300,6 +4308,7 @@ impl I18nStrings {
             workspace_replace_done_message: "{matches} Treffer in {files} Dateien ersetzt.".into(),
             workspace_replace_skipped: "Übersprungen, weil ungespeicherte Änderungen offen sind:".into(),
             workspace_replace_failed: "Konnten nicht geschrieben werden:".into(),
+            link_rewrite_changed_meanwhile: "Seit der Prüfung geändert, nicht angefasst:".into(),
             preferences_shortcut_quick_open: "Schnell öffnen".into(),
             preferences_shortcut_search_workspace: "Im Ordner suchen".into(),
             open_markdown_files_prompt: "Markdown-Dateien öffnen".into(),
