@@ -365,7 +365,7 @@ pub(super) fn replace_in_files(
             report.skipped.push(path);
             continue;
         }
-        match std::fs::write(&path, replaced) {
+        match crate::atomic_write::write_atomic(&path, replaced) {
             Ok(()) => {
                 report.replacements += count;
                 report.changed.push(path);

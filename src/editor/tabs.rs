@@ -510,14 +510,20 @@ impl EditorWindow {
     }
 
     /// Reopens a restored session draft as an unsaved untitled tab.
+    /// The draft keeps its id, so its file is replaced or removed later
+    /// rather than left behind or duplicated.
     pub(crate) fn open_draft(
         &mut self,
+        id: String,
         markdown: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let editor = self.open_document(markdown, None, window, cx);
-        editor.update(cx, |editor, cx| editor.mark_dirty(cx));
+        editor.update(cx, |editor, cx| {
+            editor.draft_id = Some(id);
+            editor.mark_dirty(cx);
+        });
         window.set_window_edited(true);
     }
 

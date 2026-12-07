@@ -190,7 +190,7 @@ pub(crate) fn restore_session_drafts(cx: &mut App) {
     let Some(store) = SessionDrafts::get(cx) else {
         return;
     };
-    let drafts = store.take_all();
+    let drafts = store.load_all();
     if drafts.is_empty() {
         return;
     }
@@ -200,8 +200,8 @@ pub(crate) fn restore_session_drafts(cx: &mut App) {
         None => open_editor_window(cx, String::new(), None),
     };
     let _ = handle.update(cx, |host, window, cx| {
-        for markdown in drafts {
-            host.open_draft(markdown, window, cx);
+        for (id, markdown) in drafts {
+            host.open_draft(id, markdown, window, cx);
         }
     });
 }

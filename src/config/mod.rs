@@ -249,7 +249,7 @@ fn write_recent_files_with_dirs(
         content.push_str(&path.to_string_lossy());
         content.push('\n');
     }
-    std::fs::write(&history_file, content)
+    crate::atomic_write::write_atomic(&history_file, content)
         .with_context(|| format!("failed to write '{}'", history_file.display()))
 }
 

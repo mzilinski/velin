@@ -294,7 +294,7 @@ impl Editor {
                 skipped.push(rewrite.path);
                 continue;
             }
-            if let Err(err) = std::fs::write(&rewrite.path, &rewrite.text) {
+            if let Err(err) = crate::atomic_write::write_atomic(&rewrite.path, &rewrite.text) {
                 failed.push(format!("{}: {err}", rewrite.path.display()));
                 continue;
             }
