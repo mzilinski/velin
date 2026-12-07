@@ -71,7 +71,25 @@ pub(crate) fn resolve_image_path(src: &str, document_dir: Option<&Path>) -> Opti
     } else {
         document_dir?.join(path)
     };
-    path.is_file().then_some(path)
+    // Only image files go to the uploader: a document that "embeds"
+    // `~/.ssh/id_rsa` must not get that file sent to an image host.
+    // Checked on the real file too, so `pic.png -> ~/.ssh/id_rsa` is refused.
+    let target = std::fs::canonicalize(&path).ok()?;
+    (is_image_file(&path) && is_image_file(&target) && target.is_file()).then_some(path)
+}
+
+fn is_image_file(path: &Path) -> bool {
+    const IMAGE_EXTENSIONS: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tif", "tiff", "ico", "avif", "heic",
+        "heif",
+    ];
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            IMAGE_EXTENSIONS
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
 }
 
 /// The URLs for `count` uploaded images: the last `count` output lines that
@@ -107,14 +125,12 @@ pub(crate) fn replace_image_sources(markdown: &str, replacements: &[(String, Str
     text
 }
 
-/// Runs the upload command with `files` appended as arguments.
+/// Runs the upload command with `files` appended as arguments. The file
+/// paths come from the document, so they never become shell syntax: on Unix
+/// they reach the shell as positional parameters (`"$@"`), on Windows a path
+/// `cmd` would expand is refused.
 pub(crate) fn run_upload_command(command: &str, files: &[PathBuf]) -> anyhow::Result<Vec<String>> {
-    let quoted = files
-        .iter()
-        .map(|file| format!("\"{}\"", file.to_string_lossy()))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut process = shell_command(&format!("{command} {quoted}"));
+    let mut process = shell_command(command, files)?;
     let output = process
         .stdin(Stdio::null())
         .output()
@@ -137,21 +153,38 @@ pub(crate) fn run_upload_command(command: &str, files: &[PathBuf]) -> anyhow::Re
 }
 
 #[cfg(windows)]
-fn shell_command(line: &str) -> Command {
+fn shell_command(command_line: &str, files: &[PathBuf]) -> anyhow::Result<Command> {
     use std::os::windows::process::CommandExt as _;
+    let mut quoted = Vec::with_capacity(files.len());
+    for file in files {
+        let file = file.to_string_lossy();
+        // Inside double quotes `cmd` still expands `%VAR%` (and `!VAR!`
+        // with delayed expansion); `"` and newlines cannot be in a
+        // Windows file name, but refuse them too rather than rely on it.
+        if file.contains(['%', '!', '"', '\n', '\r']) {
+            bail!("refusing to pass '{file}' to the upload command");
+        }
+        quoted.push(format!("\"{file}\""));
+    }
+    let line = format!("{command_line} {}", quoted.join(" "));
     let mut command = Command::new("cmd");
     // CREATE_NO_WINDOW; `/S /C "..."` keeps the inner quotes intact.
     command
         .creation_flags(0x0800_0000)
         .raw_arg(format!("/S /C \"{line}\""));
-    command
+    Ok(command)
 }
 
 #[cfg(not(windows))]
-fn shell_command(line: &str) -> Command {
+fn shell_command(command_line: &str, files: &[PathBuf]) -> anyhow::Result<Command> {
     let mut command = Command::new("sh");
-    command.arg("-c").arg(line);
+    // `sh -c '<cmd> "$@"' sh file…`: the files are argv, never parsed.
     command
+        .arg("-c")
+        .arg(format!("{command_line} \"$@\""))
+        .arg("sh")
+        .args(files);
+    Ok(command)
 }
 
 impl Editor {
@@ -442,5 +475,56 @@ mod tests {
             ["https://cdn/erstes bild.png", "https://cdn/zweites.png"]
         );
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn only_image_files_are_uploaded() {
+        let dir = std::env::temp_dir().join(format!("velin-upload-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("id_rsa"), b"secret").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"text").unwrap();
+        std::fs::write(dir.join("pic.PNG"), b"png").unwrap();
+        assert_eq!(resolve_image_path("id_rsa", Some(&dir)), None);
+        assert_eq!(resolve_image_path("notes.txt", Some(&dir)), None);
+        assert_eq!(
+            resolve_image_path("pic.PNG", Some(&dir)),
+            Some(dir.join("pic.PNG"))
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("id_rsa"), dir.join("disguised.png")).unwrap();
+            assert_eq!(resolve_image_path("disguised.png", Some(&dir)), None);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Shell syntax in an image path stays part of the path.
+    #[cfg(not(windows))]
+    #[test]
+    fn image_paths_are_not_shell_syntax() {
+        let dir = std::env::temp_dir().join(format!("velin-upload-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A bare name: a slash would make it a directory. An injected
+        // `touch` would create it in the working directory.
+        let marker = format!("velin-pwned-{}", uuid::Uuid::new_v4());
+        let file = dir.join(format!(
+            "x\"; touch {marker} #$(touch {marker})`touch {marker}`.png"
+        ));
+        std::fs::write(&file, b"png").unwrap();
+        let script = dir.join("upload.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nfor f in \"$@\"; do\n  [ -f \"$f\" ] || exit 1\n  echo https://cdn/ok.png\ndone\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let command = format!("\x27{}\x27", script.display());
+        let urls = run_upload_command(&command, std::slice::from_ref(&file)).unwrap();
+        assert_eq!(urls, ["https://cdn/ok.png"]);
+        assert!(!std::path::Path::new(&marker).exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
