@@ -1389,11 +1389,21 @@ impl Block {
             // At its own size: squeezing tall formulas (sums, fractions) to
             // one line height made them unreadably small. The line grows.
             Ok(rendered) => match rendered.size() {
+                // A formula wider than its column (a narrow window, a
+                // table cell) shrinks to fit instead of overflowing.
                 Some((width, height)) => div()
                     .flex()
                     .items_center()
+                    .min_w(px(0.0))
+                    .max_w_full()
                     .min_h(px(math_size * 1.3))
-                    .child(img(rendered.path).w(px(width)).h(px(height)))
+                    .child(
+                        img(rendered.path)
+                            .w(px(width))
+                            .h(px(height))
+                            .max_w_full()
+                            .object_fit(ObjectFit::Contain),
+                    )
                     .into_any_element(),
                 None => div()
                     .flex()
