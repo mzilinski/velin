@@ -22,6 +22,13 @@ use crate::fonts::{FontCatalog, FontPreferences, FontSettings};
 use crate::net;
 use crate::theme::{FontWeightDef, Theme};
 
+/// Content-Security-Policy of every exported page (HTML, PDF, print). The
+/// sanitizer misses HTML in paragraphs, `javascript:` links and entity
+/// tricks; a page that runs no script makes all of them harmless, in the
+/// user's browser and in the headless Chromium that prints the PDF.
+/// Images, fonts, styles and embeds load as before.
+pub(crate) const EXPORT_CONTENT_SECURITY_POLICY: &str = "default-src * data: blob: file: 'unsafe-inline'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
 /// Builds a full HTML document with embedded CSS derived from the active theme.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn render_html(markdown: &str, theme: &Theme, title: &str) -> String {
@@ -94,8 +101,9 @@ fn render_html_document(
     let body = render_browser_html_body(markdown, theme, base_dir);
 
     format!(
-        "<!doctype html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>\n{}\n</style>\n</head>\n<body>\n<main class=\"vlt-document\" id=\"write\">\n{}</main>\n</body>\n</html>\n",
+        "<!doctype html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>\n{}\n</style>\n</head>\n<body>\n<main class=\"vlt-document\" id=\"write\">\n{}</main>\n</body>\n</html>\n",
         document_lang,
+        EXPORT_CONTENT_SECURITY_POLICY,
         escape_html(title),
         css,
         body,
@@ -1642,6 +1650,11 @@ mod tests {
     #[test]
     fn escapes_risky_raw_html_blocks_for_export() {
         let html = render_html("<script>alert(1)</script>", &Theme::default_theme(), "Doc");
+        // Whatever the sanitizer misses does not run: the page allows no script.
+        assert!(html.contains(&format!(
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">",
+            super::EXPORT_CONTENT_SECURITY_POLICY
+        )));
 
         assert!(html.contains("class=\"vlt-raw-html\""));
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
