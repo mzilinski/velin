@@ -28,7 +28,7 @@ pub(crate) fn with_print_script(html: &str) -> String {
         1,
     );
     let script = format!(
-        "<script nonce=\"{nonce}\">window.addEventListener('load', () => setTimeout(() => window.print(), 200));</script>"
+        "<script nonce=\"{nonce}\">window.addEventListener('beforeprint', () => document.querySelectorAll('details').forEach((details) => details.open = true)); window.addEventListener('load', () => setTimeout(() => window.print(), 200));</script>"
     );
     match html.rfind("</body>") {
         Some(index) => format!("{}{script}\n{}", &html[..index], &html[index..]),
