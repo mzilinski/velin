@@ -5909,9 +5909,19 @@ fn edge_decoration_svg(
 ) -> String {
     let (x, y) = point;
     let mut angle = angle_deg;
+    // Velin: crow's feet are drawn outward from the entity box along +x,
+    // like diamonds, so the far end is turned round as well. Turned in the
+    // line's direction they pointed into the box, which is painted over
+    // them: `||` showed one bar, `o{` a circle without the foot, `|{`
+    // nothing.
     if matches!(
         decoration,
-        crate::ir::EdgeDecoration::Diamond | crate::ir::EdgeDecoration::DiamondFilled
+        crate::ir::EdgeDecoration::Diamond
+            | crate::ir::EdgeDecoration::DiamondFilled
+            | crate::ir::EdgeDecoration::CrowsFootOne
+            | crate::ir::EdgeDecoration::CrowsFootZeroOne
+            | crate::ir::EdgeDecoration::CrowsFootMany
+            | crate::ir::EdgeDecoration::CrowsFootZeroMany
     ) && !at_start
     {
         angle += 180.0;
@@ -5942,19 +5952,19 @@ fn edge_decoration_svg(
         }
         // Crow's foot notation for ER diagrams
         crate::ir::EdgeDecoration::CrowsFootOne => format!(
-            "<path d=\"M 0 -6 L 0 6 M 5 -6 L 5 6\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"{join}/>",
+            "<path d=\"M 4 -6 L 4 6 M 9 -6 L 9 6\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"{join}/>",
             stroke, stroke_width
         ),
         crate::ir::EdgeDecoration::CrowsFootZeroOne => format!(
-            "<g><circle cx=\"-4\" cy=\"0\" r=\"4\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"/><path d=\"M 4 -6 L 4 6\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"{join}/></g>",
+            "<g><circle cx=\"14\" cy=\"0\" r=\"4\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"/><path d=\"M 4 -6 L 4 6\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"{join}/></g>",
             stroke, stroke_width, stroke, stroke_width
         ),
         crate::ir::EdgeDecoration::CrowsFootMany => format!(
-            "<path d=\"M 0 -6 L 0 6 M 0 0 L 8 -6 M 0 0 L 8 6\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"{join}/>",
+            "<path d=\"M 0 -7 L 11 0 L 0 7 M 14 -6 L 14 6\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"{join}/>",
             stroke, stroke_width
         ),
         crate::ir::EdgeDecoration::CrowsFootZeroMany => format!(
-            "<g><circle cx=\"-4\" cy=\"0\" r=\"4\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"/><path d=\"M 4 0 L 12 -6 M 4 0 L 12 6\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"{join}/></g>",
+            "<g><circle cx=\"16\" cy=\"0\" r=\"4\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"/><path d=\"M 0 -7 L 11 0 L 0 7\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"{join}/></g>",
             stroke, stroke_width, stroke, stroke_width
         ),
     };
