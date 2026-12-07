@@ -163,6 +163,8 @@ pub(crate) fn import_args(input: &Path, media_dir: &Path, writer: &str) -> Vec<S
         writer.to_string(),
         "--wrap=none".to_string(),
         format!("--extract-media={}", media_dir.to_string_lossy()),
+        // A file named like an option ("--lua-filter=…") stays a file.
+        "--".to_string(),
         input.to_string_lossy().to_string(),
     ]
 }
@@ -259,6 +261,8 @@ mod tests {
         let args = import_args(&input, &media, MARKDOWN_WRITER);
         assert_eq!(&args[..3], ["--to", MARKDOWN_WRITER, "--wrap=none"]);
         assert_eq!(args.last().unwrap(), &input.to_string_lossy().to_string());
+        // The input follows `--`, so a file named like an option is a file.
+        assert_eq!(args[args.len() - 2], "--");
     }
 
     /// Runs only where Pandoc is installed.

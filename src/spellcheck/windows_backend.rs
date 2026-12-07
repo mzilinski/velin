@@ -9,23 +9,44 @@ use windows::Win32::Globalization::{
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoTaskMemFree, IEnumString,
+    CoTaskMemFree, CoUninitialize, IEnumString,
 };
 use windows::core::{HSTRING, PWSTR};
 
 use super::{SpellBackend, utf16_range_to_utf8};
 
 pub(super) struct WindowsSpellBackend {
+    // Declared (and so dropped) before the COM guard: the checker is
+    // released while COM is still initialized.
     checker: ISpellChecker,
+    _com: ComInit,
 }
 
-fn factory() -> Option<ISpellCheckerFactory> {
-    // The UI thread normally has COM initialized already; a repeated or
-    // mode-mismatched init is harmless here.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER).ok()
+/// COM on the current thread for as long as it lives. Every successful
+/// `CoInitializeEx`, the repeated one (`S_FALSE`) included, needs its own
+/// `CoUninitialize`; a mode-mismatched one failed and needs none.
+struct ComInit {
+    initialized: bool,
+}
+
+impl ComInit {
+    fn new() -> Self {
+        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        Self { initialized }
     }
+}
+
+impl Drop for ComInit {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Needs a live [`ComInit`] on this thread that outlives the factory.
+fn factory() -> Option<ISpellCheckerFactory> {
+    unsafe { CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER).ok() }
 }
 
 /// Drains an `IEnumString`, freeing each COM-allocated string.
@@ -50,6 +71,7 @@ fn collect_strings(strings: &IEnumString) -> Vec<String> {
 
 #[cfg(test)]
 pub(super) fn supported_languages() -> Vec<String> {
+    let _com = ComInit::new();
     let Some(factory) = factory() else {
         return Vec::new();
     };
@@ -60,6 +82,8 @@ pub(super) fn supported_languages() -> Vec<String> {
 
 impl WindowsSpellBackend {
     pub(super) fn new(language: &str) -> Option<Self> {
+        // Locals drop in reverse: the factory goes before `com` would.
+        let com = ComInit::new();
         let factory = factory()?;
         let tag = HSTRING::from(language);
         let supported = unsafe { factory.IsSupported(&tag) }.ok()?;
@@ -67,7 +91,7 @@ impl WindowsSpellBackend {
             return None;
         }
         let checker = unsafe { factory.CreateSpellChecker(&tag) }.ok()?;
-        Some(Self { checker })
+        Some(Self { checker, _com: com })
     }
 }
 

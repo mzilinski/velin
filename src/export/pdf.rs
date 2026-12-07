@@ -28,6 +28,11 @@ const CHROMIUM_VIEWPORT_WIDTH: u32 = 1280;
 const CHROMIUM_VIEWPORT_HEIGHT: u32 = 1600;
 /// Maximum duration of the Chromium PDF operation.
 const PDF_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long Chromium gets to quit on request before it is killed.
+const CHROMIUM_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Backstop for the whole export, launch and shutdown included: the steps
+/// have their own limits, this only catches one that hangs regardless.
+const PDF_TOTAL_TIMEOUT: Duration = Duration::from_secs(90);
 const MM_PER_INCH: f64 = 25.4;
 
 /// Locates a Chromium-family browser for PDF printing.
@@ -126,7 +131,7 @@ pub(crate) fn render_pdf_with_fonts(
         .context("failed to create PDF export runtime")?;
     runtime.block_on(async move {
         tokio::time::timeout(
-            PDF_TIMEOUT,
+            PDF_TOTAL_TIMEOUT,
             render_pdf_async_with_fonts(markdown, theme, title, base_path, fonts, options),
         )
         .await
@@ -163,9 +168,9 @@ async fn render_pdf_from_html_file_async(
             "no Chromium-compatible browser found for PDF export. Install Chrome, Chromium, or Edge, or set the CHROME environment variable to the browser executable path"
         )
     })?;
-    let user_data_dir = unique_temp_path("velin-chromium-profile");
-    fs::create_dir_all(&user_data_dir)
-        .with_context(|| format!("failed to create '{}'", user_data_dir.display()))?;
+    // Removed when this future ends or is dropped, also on a timeout.
+    let profile = TempDir::create(unique_temp_path("velin-chromium-profile"))?;
+    let user_data_dir = profile.0.clone();
 
     let config = BrowserConfig::builder()
         .chrome_executable(executable)
@@ -189,7 +194,7 @@ async fn render_pdf_from_html_file_async(
         }
     });
 
-    let result = async {
+    let work = async {
         let file_url = file_url_from_path(&html_path)?;
         let page = browser
             .new_page(file_url.as_str())
@@ -202,14 +207,39 @@ async fn render_pdf_from_html_file_async(
         page.pdf(params)
             .await
             .context("Chromium failed to print export HTML to PDF")
-    }
-    .await;
+    };
+    let result = tokio::time::timeout(PDF_TIMEOUT, work)
+        .await
+        .unwrap_or_else(|_| Err(anyhow!("PDF export timed out while waiting for Chromium")));
 
-    let _ = browser.close().await;
+    // A Chromium that does not quit in time is killed and reaped, so no
+    // process outlives the export and its profile can be removed.
+    let closed = tokio::time::timeout(CHROMIUM_CLOSE_TIMEOUT, browser.close()).await;
+    if !matches!(closed, Ok(Ok(_))) {
+        let _ = browser.kill().await;
+    }
+    let _ = tokio::time::timeout(CHROMIUM_CLOSE_TIMEOUT, browser.wait()).await;
     handler_task.abort();
-    let _ = fs::remove_dir_all(&user_data_dir);
+    drop(profile);
 
     result
+}
+
+/// A temporary directory removed with everything in it when dropped.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn create(path: PathBuf) -> anyhow::Result<Self> {
+        fs::create_dir_all(&path)
+            .with_context(|| format!("failed to create '{}'", path.display()))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Prints backgrounds and honors CSS page sizing without extra CDP margins.
