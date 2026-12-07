@@ -54,13 +54,13 @@ impl Editor {
                 let strings = cx.global::<I18nManager>().strings().clone();
                 let detail = err.to_string();
                 let buttons = [strings.info_dialog_ok.as_str()];
-                let _ = window.prompt(
+                drop(window.prompt(
                     PromptLevel::Critical,
                     &strings.open_failed_title,
                     Some(&detail),
                     &buttons,
                     cx,
-                );
+                ));
             }
         }
     }

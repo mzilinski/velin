@@ -1078,6 +1078,8 @@ impl Editor {
     }
 
     /// Imports lines with context-dependent footnote handling and raw fallback.
+    // Cases that share a result are kept apart for readability.
+    #[allow(clippy::if_same_then_else)]
     fn build_blocks_from_lines_internal(
         cx: &mut Context<Self>,
         lines: &[String],

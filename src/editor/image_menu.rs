@@ -94,13 +94,13 @@ impl Editor {
                 &strings.image_menu_no_image
             };
             let buttons = [strings.info_dialog_ok.as_str()];
-            let _ = window.prompt(
+            drop(window.prompt(
                 PromptLevel::Info,
                 &strings.menu_image,
                 Some(message),
                 &buttons,
                 cx,
-            );
+            ));
         }
         image
     }
@@ -501,13 +501,13 @@ impl Editor {
 fn show_image_error(window: &mut Window, cx: &mut App, detail: String) {
     let strings = cx.global::<I18nManager>().strings().clone();
     let buttons = [strings.info_dialog_ok.as_str()];
-    let _ = window.prompt(
+    drop(window.prompt(
         PromptLevel::Critical,
         &strings.menu_image,
         Some(&detail),
         &buttons,
         cx,
-    );
+    ));
 }
 
 #[cfg(test)]

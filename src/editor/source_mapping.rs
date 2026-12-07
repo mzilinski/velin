@@ -452,6 +452,8 @@ impl Editor {
     }
 
     /// Maps a block and descendants, recording each block's full source span.
+    // Cases that share a result are kept apart for readability.
+    #[allow(clippy::if_same_then_else)]
     pub(super) fn collect_single_block_source_mappings(
         &self,
         block: &Entity<Block>,

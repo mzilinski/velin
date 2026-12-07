@@ -111,13 +111,13 @@ impl Editor {
                 let detail = err.to_string();
                 let strings = cx.global::<I18nManager>().strings().clone();
                 let buttons = [strings.info_dialog_ok.as_str()];
-                let _ = window.prompt(
+                drop(window.prompt(
                     PromptLevel::Critical,
                     &strings.save_failed_title,
                     Some(&detail),
                     &buttons,
                     cx,
-                );
+                ));
                 false
             }
         }
@@ -158,13 +158,13 @@ impl Editor {
                         move |_view: AnyView, window: &mut Window, cx: &mut App| {
                             let strings = cx.global::<I18nManager>().strings().clone();
                             let buttons = [strings.info_dialog_ok.as_str()];
-                            let _ = window.prompt(
+                            drop(window.prompt(
                                 PromptLevel::Critical,
                                 &strings.save_failed_title,
                                 Some(&detail),
                                 &buttons,
                                 cx,
-                            );
+                            ));
                         },
                     );
                     return;
@@ -186,13 +186,13 @@ impl Editor {
                     move |_view: AnyView, window: &mut Window, cx: &mut App| {
                         let strings = cx.global::<I18nManager>().strings().clone();
                         let buttons = [strings.info_dialog_ok.as_str()];
-                        let _ = window.prompt(
+                        drop(window.prompt(
                             PromptLevel::Critical,
                             &strings.save_failed_title,
                             Some(&detail),
                             &buttons,
                             cx,
-                        );
+                        ));
                     },
                 );
                 return;

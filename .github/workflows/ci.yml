@@ -48,6 +48,7 @@ jobs:
         run: |
           rustup update stable
           rustup default stable
+          rustup component add clippy rustfmt
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -69,3 +70,18 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
+
+      - name: Clippy
+        # Windows-only code has not been through clippy yet; drop this
+        # once it is clean there.
+        continue-on-error: ${{ runner.os == 'Windows' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Build without default features
+        if: runner.os == 'Linux'
+        # Only built: tests of syntax highlighting and native HTML need them.
+        run: cargo check --locked --no-default-features --all-targets

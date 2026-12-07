@@ -179,9 +179,7 @@ pub(crate) fn remove_recent_file(path: &Path) -> anyhow::Result<Vec<PathBuf>> {
 }
 
 /// Reads history from the supplied directories; a missing file yields no entries.
-pub(crate) fn read_recent_files_with_dirs(
-    dirs: &VelinConfigDirs,
-) -> anyhow::Result<Vec<PathBuf>> {
+pub(crate) fn read_recent_files_with_dirs(dirs: &VelinConfigDirs) -> anyhow::Result<Vec<PathBuf>> {
     let path = dirs.history_file();
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -227,10 +225,7 @@ pub(crate) fn remove_recent_file_with_dirs(
 }
 
 /// Writes normalized history, deleting the history file when no entries remain.
-fn write_recent_files_with_dirs(
-    paths: &[PathBuf],
-    dirs: &VelinConfigDirs,
-) -> anyhow::Result<()> {
+fn write_recent_files_with_dirs(paths: &[PathBuf], dirs: &VelinConfigDirs) -> anyhow::Result<()> {
     let history_file = dirs.history_file();
     let normalized = normalize_recent_files(paths.iter().cloned());
     if normalized.is_empty() {
@@ -588,8 +583,7 @@ mod tests {
 
     #[test]
     fn last_workspace_folder_round_trips_and_is_forgotten() {
-        let root =
-            std::env::temp_dir().join(format!("velin-ws-folder-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("velin-ws-folder-{}", uuid::Uuid::new_v4()));
         let dirs = VelinConfigDirs::from_root(root.join("config"));
         let folder = root.join("notes");
         std::fs::create_dir_all(&folder).unwrap();
@@ -828,7 +822,11 @@ mod tests {
         let legacy = root.join("com.manyougz.Velotype");
         let new = root.join("eu.zilinski.Velin");
         std::fs::create_dir_all(legacy.join("themes")).unwrap();
-        std::fs::write(legacy.join("config.toml"), "[theme]\ndefault_theme_id = \"velotype-light\"\n").unwrap();
+        std::fs::write(
+            legacy.join("config.toml"),
+            "[theme]\ndefault_theme_id = \"velotype-light\"\n",
+        )
+        .unwrap();
         std::fs::write(legacy.join("themes").join("mine.json"), "{}").unwrap();
 
         assert!(super::migrate_legacy_config_dir(&legacy, &new).unwrap());
@@ -842,7 +840,10 @@ mod tests {
         // Once Velin has settings, they are never overwritten again.
         std::fs::write(new.join("config.toml"), "changed").unwrap();
         assert!(!super::migrate_legacy_config_dir(&legacy, &new).unwrap());
-        assert_eq!(std::fs::read_to_string(new.join("config.toml")).unwrap(), "changed");
+        assert_eq!(
+            std::fs::read_to_string(new.join("config.toml")).unwrap(),
+            "changed"
+        );
 
         // A folder Velin created before (only logs, say) does not stop it,
         // and what Velin wrote there is kept.
@@ -854,7 +855,10 @@ mod tests {
         assert!(super::migrate_legacy_config_dir(&legacy, &early).unwrap());
         assert!(early.join("config.toml").is_file());
         assert!(early.join("themes").join("mine.json").is_file());
-        assert_eq!(std::fs::read_to_string(early.join("logs").join("perf.log")).unwrap(), "velin");
+        assert_eq!(
+            std::fs::read_to_string(early.join("logs").join("perf.log")).unwrap(),
+            "velin"
+        );
 
         // Nothing to move without an old folder.
         let empty = root.join("fresh");
@@ -882,5 +886,4 @@ mod tests {
         assert!(!new.join("dangling").exists());
         let _ = std::fs::remove_dir_all(root);
     }
-
 }

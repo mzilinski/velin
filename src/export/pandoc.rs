@@ -115,6 +115,7 @@ fn install_locations() -> Vec<PathBuf> {
 }
 
 fn command(pandoc: &Path) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut command = Command::new(pandoc);
     #[cfg(windows)]
     {

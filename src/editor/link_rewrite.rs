@@ -381,13 +381,13 @@ impl Editor {
             }
         }
         let buttons = [strings.info_dialog_ok.as_str()];
-        let _ = window.prompt(
+        drop(window.prompt(
             PromptLevel::Warning,
             &strings.link_rewrite_title,
             Some(&detail),
             &buttons,
             cx,
-        );
+        ));
         cx.notify();
     }
 }

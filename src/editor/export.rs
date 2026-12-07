@@ -269,13 +269,13 @@ impl Editor {
             None => {
                 let strings = cx.global::<I18nManager>().strings().clone();
                 let buttons = [strings.info_dialog_ok.as_str()];
-                let _ = window.prompt(
+                drop(window.prompt(
                     PromptLevel::Info,
                     &strings.menu_export_again,
                     Some(&strings.export_again_nothing),
                     &buttons,
                     cx,
-                );
+                ));
             }
         }
     }
@@ -347,13 +347,13 @@ fn show_export_succeeded(window: &mut Window, cx: &mut App, path: PathBuf) {
 pub(super) fn show_export_error(window: &mut Window, cx: &mut App, detail: &str) {
     let strings = cx.global::<I18nManager>().strings().clone();
     let buttons = [strings.info_dialog_ok.as_str()];
-    let _ = window.prompt(
+    drop(window.prompt(
         PromptLevel::Critical,
         &strings.export_failed_title,
         Some(detail),
         &buttons,
         cx,
-    );
+    ));
 }
 
 #[cfg(test)]

@@ -369,12 +369,9 @@ fn extract_archive(archive: &Path, output: &Path, os: &str, cancelled: &AtomicBo
                 matches!(kind, 0 | 0o100000 | 0o040000),
                 "archive links and special entries rejected"
             );
-            extract(
-                &entry.name()?.into_owned(),
-                entry.is_dir(),
-                entry.size(),
-                &mut entry,
-            )?;
+            // Owned: `entry` is borrowed mutably for the contents below.
+            let name = entry.name()?.into_owned();
+            extract(&name, entry.is_dir(), entry.size(), &mut entry)?;
         }
     }
     Ok(())
@@ -462,9 +459,9 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         let options = zip::write::FileOptions::<()>::default();
         let mut writer = zip::ZipWriter::new(File::create(&archive).unwrap());
-        writer.start_file("velin.exe", options.clone()).unwrap();
+        writer.start_file("velin.exe", options).unwrap();
         writer.write_all(b"binary").unwrap();
-        writer.start_file("README.md", options.clone()).unwrap();
+        writer.start_file("README.md", options).unwrap();
         writer.write_all(b"ignored").unwrap();
         writer.finish().unwrap();
         extract_archive(&archive, &output, "windows", &cancelled).unwrap();
@@ -473,7 +470,7 @@ mod tests {
 
         let mut writer = zip::ZipWriter::new(File::create(&archive).unwrap());
         writer
-            .add_symlink("velin.exe", "../outside", options.clone())
+            .add_symlink("velin.exe", "../outside", options)
             .unwrap();
         writer.finish().unwrap();
         assert!(extract_archive(&archive, &output, "windows", &cancelled).is_err());

@@ -140,6 +140,12 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION%%[-+]*}" "dist/Velin.app/Contents/Info.plist"
           cp resources/macos/velin.icns "dist/Velin.app/Contents/Resources/velin.icns"
           chmod +x "dist/Velin.app/Contents/MacOS/velin"
+          # Ad-hoc sign the bundle before it is zipped: the zip is what the
+          # auto-updater installs, so it must carry the same signed app as
+          # the PKG below.
+          xattr -cr "dist/Velin.app"
+          codesign --force --deep --sign - "dist/Velin.app"
+          codesign --verify --deep --strict "dist/Velin.app"
           archive="velin-${RELEASE_TAG}-${{ matrix.archive_suffix }}"
           ditto -c -k --sequesterRsrc --keepParent "dist/Velin.app" "dist/$archive"
 
@@ -162,12 +168,8 @@ jobs:
           cp resources/macos/pkg/preuninstall dist/pkg/scripts/
           chmod +x dist/pkg/scripts/*
 
-          # Sign the app bundle with ad-hoc signature
-          # This is required for the PKG installer to work properly
-          xattr -cr "dist/pkg/root/Applications/${APP_NAME}.app" 2>/dev/null || true
-          codesign --force --deep --sign - "dist/pkg/root/Applications/${APP_NAME}.app" || {
-            echo "Warning: Code signing failed, continuing anyway..."
-          }
+          # The app was ad-hoc signed when it was bundled; check the copy.
+          codesign --verify --deep --strict "dist/pkg/root/Applications/${APP_NAME}.app"
 
           pkgbuild --root dist/pkg/root \
             --scripts dist/pkg/scripts \

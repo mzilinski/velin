@@ -399,13 +399,13 @@ do shell script "rm -f " & quoted form of linkPath & linefeed & "ln -s " & quote
                 if let Some(window) = cx.active_window() {
                     let ok = strings.info_dialog_ok.clone();
                     let _ = window.update(cx, |_view, window, cx| {
-                        let _ = window.prompt(
+                        drop(window.prompt(
                             PromptLevel::Info,
-                            &title,
+                            title,
                             Some(&detail),
                             &[ok.as_str()],
                             cx,
-                        );
+                        ));
                     });
                 }
             } else {
@@ -455,13 +455,13 @@ do shell script "rm -f " & quoted form of linkPath with administrator privileges
                 if let Some(window) = cx.active_window() {
                     let ok = strings.info_dialog_ok.clone();
                     let _ = window.update(cx, |_view, window, cx| {
-                        let _ = window.prompt(
+                        drop(window.prompt(
                             PromptLevel::Info,
-                            &title,
+                            title,
                             Some(&detail),
                             &[ok.as_str()],
                             cx,
-                        );
+                        ));
                     });
                 }
             } else {
@@ -508,13 +508,13 @@ fn show_install_cli_error(cx: &mut App, detail: &str) {
     if let Some(window) = cx.active_window() {
         let ok = strings.info_dialog_ok.clone();
         let _ = window.update(cx, |_view, window, cx| {
-            let _ = window.prompt(
+            drop(window.prompt(
                 PromptLevel::Critical,
                 title,
                 Some(detail),
                 &[ok.as_str()],
                 cx,
-            );
+            ));
         });
     } else {
         eprintln!("{title}: {detail}");
@@ -532,7 +532,7 @@ fn show_window_prompt(window: Option<AnyWindowHandle>, title: &str, detail: &str
         let ok = cx.global::<I18nManager>().strings().info_dialog_ok.clone();
         let shown = window.update(cx, |_view, window, cx| {
             let buttons = [ok.as_str()];
-            let _ = window.prompt(PromptLevel::Critical, title, Some(detail), &buttons, cx);
+            drop(window.prompt(PromptLevel::Critical, title, Some(detail), &buttons, cx));
         });
         crate::perf_log::note(format!(
             "  Fehlermeldung {}: {title}",
@@ -812,12 +812,9 @@ fn editors_allow_operation_except(
             continue;
         }
         let should_close = if let Some(host) = window.downcast::<EditorWindow>() {
-            host.update(cx, host_guard)
-                .unwrap_or(false)
+            host.update(cx, host_guard).unwrap_or(false)
         } else if let Some(window) = window.downcast::<Editor>() {
-            window
-                .update(cx, guard)
-                .unwrap_or(false)
+            window.update(cx, guard).unwrap_or(false)
         } else {
             continue;
         };
@@ -2438,9 +2435,7 @@ mod tests {
     #[test]
     fn applescript_string_literal_escapes_special_characters() {
         assert_eq!(
-            applescript_string_literal(
-                r#"/Applications/Velin "Test".app/Contents/MacOS/velin"#
-            ),
+            applescript_string_literal(r#"/Applications/Velin "Test".app/Contents/MacOS/velin"#),
             r#""/Applications/Velin \"Test\".app/Contents/MacOS/velin""#
         );
         assert_eq!(

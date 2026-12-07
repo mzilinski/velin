@@ -1,5 +1,6 @@
 //! Code-block syntax highlighting support.
 
+#[cfg(feature = "code-highlight-core")]
 use std::collections::HashMap;
 use std::ops::Range;
 #[cfg(feature = "code-highlight-core")]
@@ -207,6 +208,7 @@ const LANGUAGE_DESCRIPTORS: &[LanguageDescriptor] = &[
 ];
 
 /// Capture names configured in every grammar; tree-sitter highlight IDs index this slice.
+#[cfg(feature = "code-highlight-core")]
 const HIGHLIGHT_NAMES: &[&str] = &[
     "attribute",
     "comment",
@@ -369,6 +371,7 @@ fn build_rust_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds JavaScript highlighting with bundled injection and local-scope queries.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_javascript_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_javascript::LANGUAGE.into(),
@@ -380,6 +383,7 @@ fn build_javascript_config() -> Option<HighlightConfiguration> {
 }
 
 /// Adds JSX captures to the JavaScript grammar's base highlighting queries.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_jsx_config() -> Option<HighlightConfiguration> {
     let query = format!(
         "{}\n{}",
@@ -396,6 +400,7 @@ fn build_jsx_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds the TypeScript grammar with bundled captures and local-scope queries.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_typescript_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -407,6 +412,7 @@ fn build_typescript_config() -> Option<HighlightConfiguration> {
 }
 
 /// Applies the TypeScript captures and local-scope queries to the TSX grammar.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_tsx_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_typescript::LANGUAGE_TSX.into(),
@@ -418,6 +424,7 @@ fn build_tsx_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds JSON highlighting without injection or local-scope queries.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_json_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_json::LANGUAGE.into(),
@@ -429,6 +436,7 @@ fn build_json_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds Markdown block highlighting with bundled block injection queries.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_markdown_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_md::LANGUAGE.into(),
@@ -440,6 +448,7 @@ fn build_markdown_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds Bash highlighting from the grammar's bundled captures.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_bash_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_bash::LANGUAGE.into(),
@@ -451,6 +460,7 @@ fn build_bash_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds C highlighting from the grammar's bundled captures.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_c_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_c::LANGUAGE.into(),
@@ -462,6 +472,7 @@ fn build_c_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds C++ highlighting from the grammar's bundled captures.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_cpp_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_cpp::LANGUAGE.into(),
@@ -473,6 +484,7 @@ fn build_cpp_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds C# highlighting from the grammar's bundled captures.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_csharp_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_c_sharp::LANGUAGE.into(),
@@ -484,6 +496,7 @@ fn build_csharp_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds CSS highlighting from the grammar's bundled captures.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_css_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_css::LANGUAGE.into(),
@@ -495,6 +508,7 @@ fn build_css_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds Go highlighting from the grammar's bundled captures.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_go_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_go::LANGUAGE.into(),
@@ -506,6 +520,7 @@ fn build_go_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds HTML highlighting with bundled capture and injection queries.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_html_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_html::LANGUAGE.into(),
@@ -517,6 +532,7 @@ fn build_html_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds Java highlighting from the grammar's bundled captures.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_java_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_java::LANGUAGE.into(),
@@ -528,6 +544,7 @@ fn build_java_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds PHP highlighting with bundled capture and injection queries.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_php_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_php::LANGUAGE_PHP.into(),
@@ -539,6 +556,7 @@ fn build_php_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds Python highlighting from the grammar's bundled captures.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_python_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_python::LANGUAGE.into(),
@@ -550,6 +568,7 @@ fn build_python_config() -> Option<HighlightConfiguration> {
 }
 
 /// Builds Ruby highlighting with bundled captures and local-scope queries.
+#[cfg(all(feature = "code-highlight-core", feature = "code-highlight-official"))]
 fn build_ruby_config() -> Option<HighlightConfiguration> {
     configure_highlights(
         tree_sitter_ruby::LANGUAGE.into(),
@@ -612,6 +631,9 @@ pub(crate) fn highlight_code_block(
     source: &str,
 ) -> Option<CodeHighlightResult> {
     let key = resolve_code_language_key(language)?;
+    // Without the highlighter a known language gets no spans.
+    #[cfg(not(feature = "code-highlight-core"))]
+    let _ = source;
 
     #[cfg(feature = "code-highlight-core")]
     if let Some(config) = CODE_HIGHLIGHT_REGISTRY.config_for(key) {
@@ -666,6 +688,7 @@ pub(crate) fn highlight_code_block(
 }
 
 /// Appends a nonempty source range, merging it with an adjacent span of the same class.
+#[cfg(feature = "code-highlight-core")]
 fn push_highlight_span(
     spans: &mut Vec<CodeHighlightSpan>,
     range: Range<usize>,

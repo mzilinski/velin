@@ -275,13 +275,13 @@ impl EditorWindow {
                     let strings = cx.global::<I18nManager>().strings().clone();
                     let detail = crate::app_menu::open_error_detail(&err, &path, cx);
                     let buttons = [strings.info_dialog_ok.as_str()];
-                    let _ = window.prompt(
+                    drop(window.prompt(
                         PromptLevel::Critical,
                         &strings.open_failed_title,
                         Some(&detail),
                         &buttons,
                         cx,
-                    );
+                    ));
                 }
             }
         }

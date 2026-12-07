@@ -109,6 +109,8 @@ mod tests {
     }
 
     #[test]
+    // `3..1` on purpose: a backwards range from the platform is normalized.
+    #[allow(clippy::reversed_empty_ranges)]
     fn unicode_partial_surrogate_ranges_expand_but_carets_do_not() {
         assert_eq!(utf16_range_to_utf8("a😀b", &(2..2)), 1..1);
         assert_eq!(utf16_range_to_utf8("a😀b", &(1..2)), 1..5);
