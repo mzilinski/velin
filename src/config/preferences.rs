@@ -704,6 +704,7 @@ fn app_preferences_from_toml_value(
         .and_then(|id| id.as_str())
         .map(str::trim)
         .filter(|id| !id.is_empty())
+        .map(crate::theme::canonical_theme_id)
         .unwrap_or(DEFAULT_THEME_ID)
         .to_string();
     let appearance_themes = appearance_themes_from_toml_value(value);
@@ -894,7 +895,7 @@ fn appearance_themes_from_toml_value(value: &toml::Value) -> AppearanceThemes {
             .and_then(|id| id.as_str())
             .map(str::trim)
             .filter(|id| !id.is_empty())
-            .map(str::to_string)
+            .map(|id| crate::theme::canonical_theme_id(id).to_string())
             .unwrap_or(fallback)
     };
     AppearanceThemes {
@@ -3775,6 +3776,18 @@ mod tests {
             read_app_preferences_with_dirs(&dirs).expect("damaged preferences should load");
         assert_eq!(preferences, AppPreferences::default());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn velotype_theme_ids_in_old_settings_read_as_velin_ids() {
+        let value = toml::from_str::<toml::Value>(
+            "[theme]\ndefault_theme_id = \"velotype-light\"\nlight_theme_id = \"velotype-light\"\ndark_theme_id = \"velotype\"\n",
+        )
+        .expect("toml");
+        let preferences = app_preferences_from_toml_value(&value, DEFAULT_LANGUAGE_ID);
+        assert_eq!(preferences.default_theme_id, "velin-light");
+        assert_eq!(preferences.appearance_themes.light_theme_id, "velin-light");
+        assert_eq!(preferences.appearance_themes.dark_theme_id, "velin");
     }
 
     #[test]

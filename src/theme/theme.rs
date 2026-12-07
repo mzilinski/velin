@@ -2363,13 +2363,15 @@ impl ThemeManager {
     /// built-in defaults so a deleted custom theme cannot strand the editor.
     pub fn set_appearance_themes(&mut self, appearance: AppearanceThemes) {
         let known = |id: &str| self.theme_catalog.iter().any(|entry| entry.id == id);
-        let light_theme_id = if known(&appearance.light_theme_id) {
-            appearance.light_theme_id
+        let light_theme_id = canonical_theme_id(&appearance.light_theme_id).to_string();
+        let light_theme_id = if known(&light_theme_id) {
+            light_theme_id
         } else {
             DEFAULT_LIGHT_THEME_ID.into()
         };
-        let dark_theme_id = if known(&appearance.dark_theme_id) {
-            appearance.dark_theme_id
+        let dark_theme_id = canonical_theme_id(&appearance.dark_theme_id).to_string();
+        let dark_theme_id = if known(&dark_theme_id) {
+            dark_theme_id
         } else {
             DEFAULT_DARK_THEME_ID.into()
         };
@@ -2623,9 +2625,10 @@ fn resolved_custom_theme_base_id<'a>(
     object
         .get("base_theme_id")
         .and_then(Value::as_str)
-        .map(str::trim)
+        .map(|value| canonical_theme_id(value.trim()))
         .filter(|value| is_builtin_theme_id(value))
         .unwrap_or_else(|| {
+            let default_base_theme_id = canonical_theme_id(default_base_theme_id);
             if is_builtin_theme_id(default_base_theme_id) {
                 default_base_theme_id
             } else {
@@ -2686,6 +2689,26 @@ mod tests {
         assert!(manager.set_theme_by_id("velotype"));
         assert_eq!(manager.current_theme_id(), "velin");
         assert!(!manager.set_theme_by_id("no-such-theme"));
+    }
+
+    #[test]
+    fn velotype_base_theme_ids_in_custom_themes_select_the_velin_bases() {
+        let (entry, _) = custom_theme_from_value(serde_json::json!({
+            "name": "Alt",
+            "creator": "Jemand",
+            "base_theme_id": "velotype-light",
+        }))
+        .expect("custom theme");
+        assert_eq!(entry.base_theme_id, "velin-light");
+
+        let mut manager = ThemeManager::default();
+        manager.set_appearance_themes(AppearanceThemes {
+            follow_system: true,
+            light_theme_id: "velotype-light".into(),
+            dark_theme_id: "velotype".into(),
+        });
+        assert_eq!(manager.appearance_themes().light_theme_id, "velin-light");
+        assert_eq!(manager.appearance_themes().dark_theme_id, "velin");
     }
     use super::{
         AppearanceThemes, DEFAULT_DARK_THEME_ID, DEFAULT_LIGHT_THEME_ID, Theme, ThemeManager,
