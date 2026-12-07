@@ -7,7 +7,7 @@
   </defs>
   <rect x="10" y="10" width="1430" height="340" rx="40" fill="url(#leaf)" stroke="#dcc79a" stroke-width="2"/>
   <line x1="390" y1="80" x2="390" y2="280" stroke="#d8c296" stroke-width="2"/>
-  <text x="450" y="205" font-family="Palatino" font-size="150" fill="#1b2631" letter-spacing="4">Velin</text>
+  <text x="450" y="205" font-family="Palatino, 'Palatino Linotype', 'Book Antiqua', Georgia, serif" font-size="150" fill="#1b2631" letter-spacing="4">Velin</text>
   <line x1="456" y1="232" x2="800" y2="232" stroke="#b5382a" stroke-width="3" stroke-linecap="round"/>
-  <text x="456" y="285" font-family="Palatino" font-style="italic" font-size="38" fill="#5b4a35">Markdown notes, written as on fine vellum</text>
+  <text x="456" y="285" font-family="Palatino, 'Palatino Linotype', 'Book Antiqua', Georgia, serif" font-style="italic" font-size="38" fill="#5b4a35">Markdown notes, written as on fine vellum</text>
 </svg>
