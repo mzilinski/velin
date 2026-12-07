@@ -1,4 +1,4 @@
-# Velin (ehemals Velotype-Fork) – Handoff (Stand 2026-11-26)
+# Velin (ehemals Velotype-Fork) – Handoff (Stand 2026-12-07)
 
 ## Ziel (festgelegt 2026-11-26)
 
@@ -51,6 +51,87 @@ Velotype von manyougz“ im Über-Dialog). PRs nach upstream nur auf ausdrückli
   Auf dem Linux-Rechner fehlt dieser Eintrag noch.
 - `gh` zeigt in diesem Klon standardmäßig auf `upstream` (manyougz). Für den Fork `gh … -R mzilinski/velotype` angeben.
 - `HANDOFF.md` bearbeiten: `git worktree add ../velotype-handoff handoff`, dort ändern, committen, pushen, danach `git worktree remove ../velotype-handoff`.
+
+## Code-Review Dezember 2026 (Mac, Stand 2026-12-07)
+
+Ein Code-Review ergab Punkte in den Stufen Kritisch/Hoch, Mittel und Niedrig. **Kritisch/Hoch und Mittel sind erledigt**, gemergt und
+gepusht: `main` = `integration` = 69a7c47, 1.160 Tests grün auf macOS. Die Fix-Branches sind lokal gelöscht.
+
+Erledigt (Auswahl):
+- **Sicherheit beim Export und beim Bild-Upload:**
+  - HTML-Export mit CSP und vollständigem Allowlist-Sanitizer.
+  - Pfade für den Bild-Upload-Befehl gehen als Argumente, nicht in den Shell-String.
+  - Eingebettete Bilder höchstens 32 MiB.
+- **Callouts:** Regressionen behoben; der Export zeigt sie wie der Editor.
+- **Fehlerbehebungen:**
+  - iCloud-Platzhalterdateien.
+  - Graph: Pannen und Performance.
+  - Umstellung der Theme-IDs.
+  - UTF-8-Abstürze.
+- **Dateien atomar schreiben** (`src/atomic_write.rs`): Entwürfe bleiben auf der Platte, bis sie gespeichert oder verworfen sind.
+- **Netzwerk:**
+  - Größen- und Zeitlimits für Downloads.
+  - Gitee-Spiegel fürs Update entfernt.
+- **Umbenennen im Vault:**
+  - Gesamtlimit von 60 s.
+  - Läuft auf einem eigenen Thread.
+  - Überschreibt keine Datei, die sich seit der Planung geändert hat.
+- **Watchdog, UI-Thread, Mermaid:**
+  - Watchdog ohne Fehlalarme und sparsamer im Leerlauf.
+  - Wortzählung, Befehlspalette und Hunspell blockieren den UI-Thread nicht mehr.
+  - Mermaid-Rahmen umschließen Selbstnachrichten; die ER-Symbole zeichnet der vendorte Renderer.
+- **Prozesse und FFI:**
+  - Chromium wird nach einem Timeout beendet, und sein Profil wird gelöscht.
+  - Pandoc-Aufruf mit `--` vor der Eingabedatei.
+  - COM-Init mit passendem `CoUninitialize`.
+  - objc mit Feature `exception`.
+
+### Offen: auf Windows prüfen (nächste Windows-Sitzung)
+
+1. **`cargo build` und `cargo test` auf Windows.** Der COM-Fix in `src/spellcheck/windows_backend.rs` (Guard `ComInit`, Feldreihenfolge:
+   Checker vor Guard) wurde **nie kompiliert**: Auf dem Mac scheitert der Cross-Build an `aws-lc-sys`.
+2. **Rechtschreibprüfung ohne Hunspell-Wörterbuch:** Der Windows-Checker muss greifen. Die Wörterbücher laden jetzt im Hintergrund
+   (`SpellChecker::install`), und der Wechsel der Sprache muss danach weiter funktionieren.
+3. **Bild-Upload-Befehl:** Pfade mit `% ! "` oder Zeilenumbruch werden abgelehnt; normale Pfade müssen weiter gehen.
+4. **PDF-Export mit Edge/Chrome:** Ergebnis prüfen. Nach einem Abbruch darf kein Browserprozess und kein Ordner
+   `velin-chromium-profile-*` im Temp-Verzeichnis übrig bleiben.
+
+### Offen: Entscheidung nötig
+
+- **Signatur der Updater-Pakete fest in der App prüfen** (`src/net/update.rs`). Dafür muss Malte festlegen, wie Releases signiert werden
+  (z. B. minisign oder die Code-Signatur von Windows und macOS). Daran hängen dann der fest hinterlegte Schlüssel und das Signieren in
+  `build-release.yml`.
+
+### Offen: Niedrig-Punkte (nicht begonnen, plattformunabhängig)
+
+- **UI:**
+  - Die rechten 84 px der macOS-Titelleiste sind weder ziehbar noch doppelklickbar (`src/window_chrome.rs`).
+  - Der Klapp-Pfeil titelloser Callouts springt beim Fokuswechsel.
+  - ⚡ (Danger) erscheint als buntes Emoji.
+  - Der Cursor blinkt auch in inaktiven Fenstern; in `block/render.rs` steht ein Block doppelt.
+  - Rohe ANSI-Escapes in einem macOS-Dialog (`app_menu.rs`).
+- **Graph:**
+  - `tag:` ohne Buchstaben leert den Graphen.
+  - Das Filterfeld hat einen doppelten Rahmen.
+  - Die Legende lässt Mausereignisse durch.
+- **Mermaid:**
+  - `ER_MIN_RANK_SPACING` kann bei LR zu eng sein.
+  - Mindmap: `section_line_colors` ist gleich `section_colors`.
+- **Assets und Umbenennung:**
+  - `velin.ico` hat 372 KB (unkomprimierte BMP-Frames).
+  - Das Banner-SVG hat keinen Serif-Fallback.
+  - Reste der Umbenennung: Kommentar in `editor/render.rs:28`, relative Pfade in `scripts/create_macos_app_dist.sh`.
+- **CI und Build:**
+  - `ci.yml` ohne clippy, `fmt --check` und `--no-default-features`.
+  - `build-release.yml` zippt `Velin.app` vor dem Codesign.
+  - Doppelte Abhängigkeiten (raw-window-handle, unicode-segmentation).
+  - `let_underscore_future` und `if_same_then_else` sind global abgeschaltet.
+  - clippy-Fehler in `src/text_offsets.rs:116`.
+- **Architektur:** Elf sehr große Dateien (i18n, events, inline, document, preferences, block/render).
+
+Hinweise:
+- **Formatieren:** Nie ein globales `cargo fmt`. Nur `rustfmt --edition 2024 <datei>` auf Dateien, die vorher keine Formatabweichungen hatten.
+- **Workflow seit dieser Runde:** Fix-Branch von `main`, mit `--no-ff` in `main` mergen, `integration` = `main` (`git push origin main main:integration`).
 
 ## Aktueller Stand
 
