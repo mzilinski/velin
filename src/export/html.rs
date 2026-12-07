@@ -12,10 +12,11 @@ use pulldown_cmark::{
 
 use crate::components::{
     CodeHighlightClass, MermaidPalette, code_highlight_color, highlight_code_block,
-    inline_math_font_size, is_mermaid_closing_fence, parse_display_math_source,
+    inline_math_font_size, is_dangerous_url, is_mermaid_closing_fence, parse_display_math_source,
     parse_html_image_block, parse_mermaid_fence_source, parse_mermaid_fence_start,
     render_latex_to_svg, render_mermaid_to_svg, resolve_local_image_path,
-    sanitize_html_for_export_with_image_src, strip_front_matter, wiki_link_file_target,
+    sanitize_html_for_export_with_image_src, sanitize_html_tag_for_export, strip_front_matter,
+    wiki_link_file_target,
 };
 use crate::export::options::PdfExportOptions;
 use crate::fonts::{FontCatalog, FontPreferences, FontSettings};
@@ -145,15 +146,20 @@ fn render_browser_html_body(
     let root = root.as_deref();
     // Front matter is document metadata, not content.
     let markdown = strip_front_matter(markdown);
-    let rewritten = rewrite_visible_comment_blocks(markdown);
-    let rewritten = rewrite_unsafe_html_blocks(&rewritten, base_dir, root);
-    let rewritten = rewrite_display_math_blocks(&rewritten, theme);
-    let rewritten = rewrite_inline_math(&rewritten, theme);
-    let rewritten = rewrite_mermaid_blocks(&rewritten, theme);
+    // HTML made here (formulas, diagrams, already sanitized blocks) waits
+    // behind placeholders; every other piece of HTML the parser finds came
+    // from the document and is sanitized after parsing.
+    let trusted = TrustedHtml::new();
+    let rewritten = rewrite_visible_comment_blocks(markdown, &trusted);
+    let rewritten = rewrite_unsafe_html_blocks(&rewritten, base_dir, root, &trusted);
+    let rewritten = rewrite_display_math_blocks(&rewritten, theme, &trusted);
+    let rewritten = rewrite_inline_math(&rewritten, theme, &trusted);
+    let rewritten = rewrite_mermaid_blocks(&rewritten, theme, &trusted);
     let parser = Parser::new_ext(&rewritten, markdown_options())
         .map(|event| rewrite_local_image_event(event, base_dir, root))
         .map(rewrite_wiki_link_event);
     let events = TextMergeStream::new(parser).collect::<Vec<_>>();
+    let events = sanitize_document_html(events, &trusted, base_dir, root);
     let events = rewrite_callouts(events, &escaped_quote_headers(&rewritten), open_folds);
     let events = highlight_code_blocks(events);
     let (events, headings) = assign_heading_ids(events);
@@ -163,6 +169,141 @@ fn render_browser_html_body(
         insert_table_of_contents(events, &headings).into_iter(),
     );
     body
+}
+
+/// HTML the exporter generated itself, held back while the document is
+/// parsed: the Markdown carries `<!--vlt-trusted:NONCE:N-->` instead, and
+/// only these placeholders are put back unsanitized. The nonce is random
+/// per export, so a document cannot name one.
+struct TrustedHtml {
+    prefix: String,
+    chunks: std::cell::RefCell<Vec<String>>,
+}
+
+impl TrustedHtml {
+    fn new() -> Self {
+        Self {
+            prefix: format!("vlt-trusted:{}:", uuid::Uuid::new_v4().simple()),
+            chunks: Default::default(),
+        }
+    }
+
+    /// Stores `html` and returns its placeholder.
+    fn hold(&self, html: String) -> String {
+        let mut chunks = self.chunks.borrow_mut();
+        chunks.push(html);
+        format!("<!--{}{}-->", self.prefix, chunks.len() - 1)
+    }
+
+    /// The HTML behind `placeholder`, if it is exactly one.
+    fn get(&self, placeholder: &str) -> Option<String> {
+        let index = placeholder
+            .trim()
+            .strip_prefix("<!--")?
+            .strip_suffix("-->")?
+            .strip_prefix(&self.prefix)?
+            .parse::<usize>()
+            .ok()?;
+        self.chunks.borrow().get(index).cloned()
+    }
+
+    /// `html` with every placeholder in it (raw or escaped by a sanitizer)
+    /// replaced by what it holds.
+    fn restore(&self, html: &str) -> String {
+        if !html.contains(&self.prefix) {
+            return html.to_string();
+        }
+        let mut restored = html.to_string();
+        for (index, chunk) in self.chunks.borrow().iter().enumerate().rev() {
+            let id = format!("{}{index}", self.prefix);
+            for placeholder in [format!("<!--{id}-->"), format!("&lt;!--{id}--&gt;")] {
+                restored = restored.replace(&placeholder, chunk);
+            }
+        }
+        restored
+    }
+}
+
+/// Sanitizes the HTML that came from the document, wherever the parser
+/// found it: HTML blocks in lists and quotes, inline tags in paragraphs,
+/// and link and image URLs. Placeholders get their trusted HTML back.
+fn sanitize_document_html<'a>(
+    events: Vec<Event<'a>>,
+    trusted: &TrustedHtml,
+    base_dir: Option<&Path>,
+    root: Option<&Path>,
+) -> Vec<Event<'a>> {
+    let sanitize_block = |raw: &str| {
+        trusted.restore(&sanitize_html_for_export_with_image_src(raw, &|src| {
+            local_image_data_uri(src, base_dir, root).unwrap_or_else(|| src.to_string())
+        }))
+    };
+    let mut output = Vec::with_capacity(events.len());
+    // Consecutive HTML events of one block, sanitized together so that a
+    // tag opened on one line and closed on another stays one element.
+    let mut block = String::new();
+    let flush = |block: &mut String, output: &mut Vec<Event<'a>>| {
+        if !block.is_empty() {
+            output.push(Event::Html(sanitize_block(block).into()));
+            block.clear();
+        }
+    };
+    for event in events {
+        match event {
+            Event::Html(html) => match trusted.get(&html) {
+                Some(held) => {
+                    flush(&mut block, &mut output);
+                    output.push(Event::Html(format!("{held}\n").into()));
+                }
+                None => block.push_str(&html),
+            },
+            event => {
+                flush(&mut block, &mut output);
+                output.push(match event {
+                    Event::InlineHtml(html) => Event::InlineHtml(
+                        trusted
+                            .get(&html)
+                            .unwrap_or_else(|| sanitize_html_tag_for_export(&html))
+                            .into(),
+                    ),
+                    Event::Start(Tag::Link {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    }) => Event::Start(Tag::Link {
+                        link_type,
+                        dest_url: safe_url(dest_url, false),
+                        title,
+                        id,
+                    }),
+                    Event::Start(Tag::Image {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    }) => Event::Start(Tag::Image {
+                        link_type,
+                        dest_url: safe_url(dest_url, true),
+                        title,
+                        id,
+                    }),
+                    event => event,
+                });
+            }
+        }
+    }
+    flush(&mut block, &mut output);
+    output
+}
+
+/// `url` unless it could run script (`javascript:`, `data:text/html`, …).
+fn safe_url(url: CowStr<'_>, is_image: bool) -> CowStr<'_> {
+    if is_dangerous_url(&url, is_image) {
+        CowStr::Borrowed("")
+    } else {
+        url
+    }
 }
 
 /// Indices (in document order) of block quotes whose first line looks like
@@ -559,7 +700,7 @@ fn table_of_contents_html(headings: &[HeadingAnchor]) -> String {
 }
 
 /// Converts root HTML comments to visible, escaped preformatted text.
-fn rewrite_visible_comment_blocks(markdown: &str) -> String {
+fn rewrite_visible_comment_blocks(markdown: &str, trusted: &TrustedHtml) -> String {
     let lines = markdown.split('\n').collect::<Vec<_>>();
     let mut rewritten = Vec::with_capacity(lines.len());
     let mut index = 0usize;
@@ -602,10 +743,10 @@ fn rewrite_visible_comment_blocks(markdown: &str) -> String {
         }
 
         let raw_comment = lines[start..=end].join("\n");
-        rewritten.push(format!(
+        rewritten.push(trusted.hold(format!(
             "<pre class=\"vlt-comment\">{}</pre>",
             escape_html(&raw_comment)
-        ));
+        )));
         index = end + 1;
     }
 
@@ -613,7 +754,7 @@ fn rewrite_visible_comment_blocks(markdown: &str) -> String {
 }
 
 /// Rewrites inline math and scripts outside fenced code blocks.
-fn rewrite_inline_math(markdown: &str, theme: &Theme) -> String {
+fn rewrite_inline_math(markdown: &str, theme: &Theme, trusted: &TrustedHtml) -> String {
     let mut rewritten = Vec::new();
     let mut active_fence: Option<(char, usize)> = None;
     for line in markdown.split('\n') {
@@ -631,14 +772,14 @@ fn rewrite_inline_math(markdown: &str, theme: &Theme) -> String {
             continue;
         }
 
-        rewritten.push(rewrite_inline_math_line(line, theme));
+        rewritten.push(rewrite_inline_math_line(line, theme, trusted));
     }
 
     rewritten.join("\n")
 }
 
 /// Renders one line's inline formulas and scripts, preserving code spans.
-fn rewrite_inline_math_line(line: &str, theme: &Theme) -> String {
+fn rewrite_inline_math_line(line: &str, theme: &Theme, trusted: &TrustedHtml) -> String {
     let mut output = String::with_capacity(line.len());
     let mut index = 0usize;
     while index < line.len() {
@@ -663,9 +804,9 @@ fn rewrite_inline_math_line(line: &str, theme: &Theme) -> String {
                 inline_math_font_size(theme.typography.text_size),
                 crate::components::MathMode::Inline,
             ) {
-                Ok(svg) => {
-                    output.push_str(&format!("<span class=\"vlt-inline-math\">{svg}</span>"))
-                }
+                Ok(svg) => output.push_str(
+                    &trusted.hold(format!("<span class=\"vlt-inline-math\">{svg}</span>")),
+                ),
                 Err(_) => output.push_str(&escape_html(&line[index..end])),
             }
             index = end;
@@ -682,7 +823,7 @@ fn rewrite_inline_math_line(line: &str, theme: &Theme) -> String {
         // tags and keep the body as Markdown so nested emphasis still renders.
         if let Some((end, body)) = locate_inline_highlight_source(line, index) {
             output.push_str("<mark>");
-            output.push_str(&rewrite_inline_math_line(body, theme));
+            output.push_str(&rewrite_inline_math_line(body, theme, trusted));
             output.push_str("</mark>");
             index = end;
             continue;
@@ -872,6 +1013,7 @@ fn rewrite_unsafe_html_blocks(
     markdown: &str,
     base_dir: Option<&Path>,
     root: Option<&Path>,
+    trusted: &TrustedHtml,
 ) -> String {
     let lines = markdown.split('\n').collect::<Vec<_>>();
     let mut rewritten = Vec::with_capacity(lines.len());
@@ -907,18 +1049,14 @@ fn rewrite_unsafe_html_blocks(
         if let Some(image) = parse_html_image_block(&raw) {
             let src = local_image_data_uri(&image.src, base_dir, root)
                 .unwrap_or_else(|| image.src.clone());
-            rewritten.push(image.to_sanitized_html_with_src(&src));
+            rewritten.push(trusted.hold(image.to_sanitized_html_with_src(&src)));
         } else {
             let sanitized = sanitize_html_for_export_with_image_src(&raw, &|src| {
                 local_image_data_uri(src, base_dir, root).unwrap_or_else(|| src.to_string())
             });
-            // A blank line terminates pulldown-cmark's raw HTML block; keep image-bearing
-            // divs on one source line while preserving their newlines for the browser.
-            rewritten.push(if html_start.name == "div" && sanitized.contains("<img ") {
-                sanitized.replace('\n', "&#10;")
-            } else {
-                sanitized
-            });
+            // One placeholder line: a blank line inside the HTML no longer
+            // ends pulldown-cmark's raw HTML block halfway.
+            rewritten.push(trusted.hold(sanitized));
         }
         index = end;
     }
@@ -927,7 +1065,7 @@ fn rewrite_unsafe_html_blocks(
 }
 
 /// Replaces root display-math blocks with SVG or escaped error text.
-fn rewrite_display_math_blocks(markdown: &str, theme: &Theme) -> String {
+fn rewrite_display_math_blocks(markdown: &str, theme: &Theme, trusted: &TrustedHtml) -> String {
     let lines = markdown.split('\n').collect::<Vec<_>>();
     let mut rewritten = Vec::with_capacity(lines.len());
     let mut index = 0usize;
@@ -966,11 +1104,13 @@ fn rewrite_display_math_blocks(markdown: &str, theme: &Theme) -> String {
                 theme.typography.text_size,
                 crate::components::MathMode::Display,
             ) {
-                Ok(svg) => rewritten.push(format!("<div class=\"vlt-math\">{svg}</div>")),
-                Err(_) => rewritten.push(format!(
+                Ok(svg) => {
+                    rewritten.push(trusted.hold(format!("<div class=\"vlt-math\">{svg}</div>")))
+                }
+                Err(_) => rewritten.push(trusted.hold(format!(
                     "<pre class=\"vlt-math-error\">{}</pre>",
                     escape_html(&raw)
-                )),
+                ))),
             }
         } else {
             rewritten.push(raw);
@@ -982,7 +1122,7 @@ fn rewrite_display_math_blocks(markdown: &str, theme: &Theme) -> String {
 }
 
 /// Replaces Mermaid fences with embedded SVG images or escaped error text.
-fn rewrite_mermaid_blocks(markdown: &str, theme: &Theme) -> String {
+fn rewrite_mermaid_blocks(markdown: &str, theme: &Theme, trusted: &TrustedHtml) -> String {
     let palette = MermaidPalette::from_theme(theme);
     let lines = markdown.split('\n').collect::<Vec<_>>();
     let mut rewritten = Vec::with_capacity(lines.len());
@@ -1011,14 +1151,14 @@ fn rewrite_mermaid_blocks(markdown: &str, theme: &Theme) -> String {
             match render_mermaid_to_svg(&source.body, &palette) {
                 Ok(svg) => {
                     let src = data_uri_for_bytes("image/svg+xml", svg.as_bytes());
-                    rewritten.push(format!(
+                    rewritten.push(trusted.hold(format!(
                         "<div class=\"vlt-mermaid\"><img alt=\"Mermaid diagram\" src=\"{src}\"></div>"
-                    ));
+                    )));
                 }
-                Err(_) => rewritten.push(format!(
+                Err(_) => rewritten.push(trusted.hold(format!(
                     "<pre class=\"vlt-mermaid-error\">{}</pre>",
                     escape_html(&raw)
-                )),
+                ))),
             }
         } else {
             rewritten.push(raw);
@@ -1104,9 +1244,19 @@ fn local_image_data_uri(
     }
     let resolved = resolve_local_image_path(source, base_dir);
     let mime = image_mime_from_path(&resolved)?;
-    let bytes = fs::read(&resolved).ok()?;
+    // Only real image files, and not without limit: `pic.png` linking to
+    // another file, or a huge file, stays a plain reference.
+    let target = fs::canonicalize(&resolved).ok()?;
+    image_mime_from_path(&target)?;
+    if fs::metadata(&target).ok()?.len() > MAX_EMBEDDED_IMAGE_BYTES {
+        return None;
+    }
+    let bytes = fs::read(&target).ok()?;
     Some(data_uri_for_bytes(mime, &bytes))
 }
+
+/// Largest local image embedded into an export (32 MiB).
+const MAX_EMBEDDED_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Maps supported image filename extensions to MIME types.
 fn image_mime_from_path(path: &Path) -> Option<&'static str> {
@@ -1268,7 +1418,13 @@ fn theme_css(theme: &Theme, fonts: &FontSettings) -> String {
     let css = velin_theme_css(theme, fonts);
     match &theme.css {
         // A Typora theme: its own style sheet after Velin's base styles.
-        Some(typora) => format!("{css}\n/* Typora theme: {} */\n{typora}\n", theme.name),
+        // Neither the name nor the sheet may end the `<style>` element
+        // (`</style><img onerror=…>`) or, for the name, the comment.
+        Some(typora) => format!(
+            "{css}\n/* Typora theme: {} */\n{}\n",
+            theme.name.replace("*/", "* /").replace('<', "\\3c "),
+            typora.replace("</", "<\\/")
+        ),
         None => css,
     }
 }
@@ -1787,6 +1943,77 @@ mod tests {
         assert!(html.contains("checked"));
         assert!(html.contains("<del>old</del>"));
         assert!(html.contains("footnote"));
+    }
+
+    #[test]
+    fn sanitizes_document_html_wherever_the_parser_finds_it() {
+        let markdown = concat!(
+            "Text <img src=x onerror=alert(1)> und <a href=\"jav&#x61;script:alert(1)\">a</a>.\n\n",
+            "[Link](javascript:alert(1)) [Daten](data:text/html,<b>x</b>) [Ent](jav&#x61;script:x)\n\n",
+            "![Bild](javascript:alert(1))\n\n",
+            "- <div onclick=\"alert(1)\">Liste</div>\n\n",
+            "> <iframe srcdoc=\"<script>alert(1)</script>\"></iframe>\n\n",
+            "Erlaubt: <span style=\"color:red\">rot</span> <kbd>K</kbd> <!-- weg -->\n\n",
+            "[Gut](https://example.com)\n",
+        );
+        let html = render_html(markdown, &Theme::default_theme(), "Doc");
+        let body = &html[html.find("<body>").unwrap()..];
+
+        for forbidden in [
+            "onerror",
+            "onclick",
+            "javascript:",
+            "data:text/html",
+            "<iframe",
+            "srcdoc",
+        ] {
+            let live = body.match_indices(forbidden).any(|(index, _)| {
+                !body[..index].ends_with("&lt;")
+                    && body[..index].rfind('<') > body[..index].rfind('>')
+            });
+            assert!(!live, "{forbidden} in a live tag:\n{body}");
+        }
+        assert!(
+            body.contains("&lt;img src=x onerror=alert(1)&gt;"),
+            "{body}"
+        );
+        assert!(body.contains("<a href=\"\">Link</a>"), "{body}");
+        assert!(body.contains("<a href=\"\">Daten</a>"), "{body}");
+        assert!(body.contains("<span style=\"color:"), "{body}");
+        assert!(body.contains("<kbd>K</kbd>"), "{body}");
+        assert!(!body.contains("weg"), "{body}");
+        assert!(
+            body.contains("<a href=\"https://example.com\">Gut</a>"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn generated_html_still_passes_and_cannot_be_forged() {
+        // A guessed placeholder, as a block and inline, puts nothing back.
+        let markdown = "Formel $x^2$ im Text.\n\n$$\ny\n$$\n\n<!--vlt-trusted:00000000000000000000000000000000:0-->\n\nA <!--vlt-trusted:00000000000000000000000000000000:1--> B\n";
+        let html = render_html(markdown, &Theme::default_theme(), "Doc");
+        assert_eq!(
+            html.matches("<span class=\"vlt-inline-math\"><svg").count(),
+            1,
+            "{html}"
+        );
+        assert_eq!(
+            html.matches("<div class=\"vlt-math\"><svg").count(),
+            1,
+            "{html}"
+        );
+        assert!(!html.contains("<!--vlt-trusted"), "{html}");
+        assert!(html.contains("<p>A  B</p>"), "{html}");
+    }
+
+    #[test]
+    fn typora_css_cannot_end_the_style_element() {
+        let mut theme = Theme::default_theme();
+        theme.name = "Böse */ </style><script>x()</script>".into();
+        theme.css = Some("p { color: red; } </style><img src=x onerror=alert(1)>".into());
+        let html = render_html("x", &theme, "Doc");
+        assert_eq!(html.matches("</style>").count(), 1, "{html}");
     }
 
     #[test]
