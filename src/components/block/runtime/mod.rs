@@ -2465,6 +2465,17 @@ impl Block {
     ///
     /// The blink task is automatically cancelled when the block loses focus
     /// (the task handle is dropped in [`Block::render`]).
+    /// Blinks the caret while `blinking` (the block has the focus in the
+    /// active window) and stops the timer otherwise: an inactive window
+    /// shows a steady caret instead of waking twice a second.
+    pub(super) fn sync_cursor_blink(&mut self, blinking: bool, cx: &mut Context<Self>) {
+        if blinking && self.cursor_blink_task.is_none() {
+            self.start_cursor_blink(cx);
+        } else if !blinking && self.cursor_blink_task.is_some() {
+            self.cursor_blink_task = None;
+        }
+    }
+
     pub(super) fn start_cursor_blink(&mut self, cx: &mut Context<Self>) {
         self.cursor_blink_epoch = Instant::now();
         self.cursor_blink_task = Some(cx.spawn(
@@ -2495,8 +2506,11 @@ impl Block {
     }
 
     /// Caret opacity: fully opaque while the blink phase is on, else zero.
+    /// Steady while it does not blink (the window is inactive).
     pub fn cursor_opacity(&self) -> f32 {
-        if cursor_blink_visible(self.cursor_blink_epoch.elapsed()) {
+        if self.cursor_blink_task.is_none()
+            || cursor_blink_visible(self.cursor_blink_epoch.elapsed())
+        {
             1.0
         } else {
             0.0

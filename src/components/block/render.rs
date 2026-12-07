@@ -2351,11 +2351,7 @@ impl Render for Block {
         // same way script spans already behave.
         self.sync_inline_projection_for_focus(focused && !showing_rendered_image);
 
-        if input_active && self.cursor_blink_task.is_none() {
-            self.start_cursor_blink(cx);
-        } else if !input_active && self.cursor_blink_task.is_some() {
-            self.cursor_blink_task = None;
-        }
+        self.sync_cursor_blink(input_active && window.is_window_active(), cx);
         if !input_active {
             self.reset_code_language_input_layout();
         }
@@ -2492,11 +2488,7 @@ impl Render for Block {
                         | BlockKind::FrontMatter
                 ))
         {
-            if focused && self.cursor_blink_task.is_none() {
-                self.start_cursor_blink(cx);
-            } else if !focused && self.cursor_blink_task.is_some() {
-                self.cursor_blink_task = None;
-            }
+            self.sync_cursor_blink(focused && window.is_window_active(), cx);
             let source_base = self
                 .render_shell(
                     block_id.clone(),
@@ -2918,8 +2910,12 @@ impl Render for Block {
                 let header_label = SharedString::from(
                     variant.display_label(self.record.callout_marker.as_deref()),
                 );
+                // Both forms fill the row, so the fold chevron stays at the
+                // right edge when the caret enters or leaves the header.
                 let header_text = if show_static_default_label {
                     div()
+                        .min_w(px(0.0))
+                        .flex_grow(1.0)
                         .text_size(px(t.text_size))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(accent)

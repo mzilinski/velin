@@ -56,6 +56,20 @@ pub(crate) enum TitlebarDragStrategy {
 }
 
 /// Keeps the existing right-side order when the platform does not supply a layout.
+/// A click on the empty titlebar: the window menu on right-click, and on
+/// macOS the double-click action.
+fn titlebar_click(event: &ClickEvent, window: &mut Window, _cx: &mut gpui::App) {
+    if event.is_right_click() {
+        window.show_window_menu(event.position());
+    } else if cfg!(target_os = "macos") && event.click_count() == 2 {
+        // The transparent titlebar is drawn by Velin, so macOS does not
+        // see the double-click; this does what the system setting
+        // "Double-click a window's title bar to" asks for (zoom by
+        // default).
+        window.titlebar_double_click();
+    }
+}
+
 fn titlebar_button_layout(platform_layout: Option<WindowButtonLayout>) -> WindowButtonLayout {
     platform_layout.unwrap_or(WindowButtonLayout {
         left: [None; 3],
@@ -258,17 +272,7 @@ pub(crate) fn render_custom_titlebar<T: 'static>(
             })
         }
     }
-    .on_click(|event, window, _cx| {
-        if event.is_right_click() {
-            window.show_window_menu(event.position());
-        } else if cfg!(target_os = "macos") && event.click_count() == 2 {
-            // The transparent titlebar is drawn by Velin, so macOS does not
-            // see the double-click; this does what the system setting
-            // "Double-click a window's title bar to" asks for (zoom by
-            // default).
-            window.titlebar_double_click();
-        }
-    });
+    .on_click(titlebar_click);
 
     let root = div()
         .id(id)
@@ -288,7 +292,16 @@ pub(crate) fn render_custom_titlebar<T: 'static>(
         TitlebarControlMode::NativeTrafficLights => root
             .child(div().w(px(MAC_TRAFFIC_LIGHT_RESERVED_WIDTH)).h_full())
             .child(drag_title)
-            .child(div().w(px(MAC_TRAFFIC_LIGHT_RESERVED_WIDTH)).h_full()),
+            // Balances the traffic lights so the title stays centred; it is
+            // titlebar like the rest, so it drags and double-clicks too.
+            .child(
+                div()
+                    .id("window-titlebar-drag-right")
+                    .w(px(MAC_TRAFFIC_LIGHT_RESERVED_WIDTH))
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_click(titlebar_click),
+            ),
         TitlebarControlMode::AppControls => {
             let close_entity = entity.clone();
             let layout_buttons = titlebar_button_layout(cx.button_layout());

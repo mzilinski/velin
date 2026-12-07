@@ -389,8 +389,8 @@ do shell script "rm -f " & quoted form of linkPath & linefeed & "ln -s " & quote
                 let title = "CLI Command Installed";
                 let detail = format!(
                     "Successfully installed! You can now use 'velin' from the terminal:\n\n\
-                     \x1b[1mvelin README.md\x1b[0m\n\
-                     \x1b[1mvelin file1.md file2.md\x1b[0m\n\n\
+                     velin README.md\n\
+                     velin file1.md file2.md\n\n\
                      Location: {bin_link}\n\n\
                      Note: If you move or delete Velin.app,\n\
                      the 'velin' command will stop working\n\
