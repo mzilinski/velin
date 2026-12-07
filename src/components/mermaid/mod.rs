@@ -195,141 +195,7 @@ const PIE_COLORS_LIGHT: [&str; 12] = [
 
 /// Bumped when Velin changes rendered SVGs itself, so cached diagrams from
 /// an older Velin are rendered again.
-const RENDER_REVISION: u32 = 5;
-
-/// ER relationship ends as the renderer draws them, and as Velin redraws them.
-///
-/// The renderer turns every end symbol in the direction of the line, so at
-/// the far end the symbols point into the entity box, which is painted over
-/// them: `||` shows one bar, `o{` a circle without the foot, `|{` nothing.
-/// The replacements are drawn outward from the box edge (origin) along +x;
-/// the far end is turned round by 180° to match.
-const ER_END_SYMBOLS: [(&str, &str); 4] = [
-    // || exactly one
-    (
-        "<path d=\"M 0 -6 L 0 6 M 5 -6 L 5 6\"",
-        "<path d=\"M 4 -6 L 4 6 M 9 -6 L 9 6\"",
-    ),
-    // |o zero or one
-    (
-        "<g><circle cx=\"-4\" cy=\"0\" r=\"4\" STYLE/><path d=\"M 4 -6 L 4 6\"",
-        "<g><circle cx=\"14\" cy=\"0\" r=\"4\" STYLE/><path d=\"M 4 -6 L 4 6\"",
-    ),
-    // }| one or more
-    (
-        "<path d=\"M 0 -6 L 0 6 M 0 0 L 8 -6 M 0 0 L 8 6\"",
-        "<path d=\"M 0 -7 L 11 0 L 0 7 M 14 -6 L 14 6\"",
-    ),
-    // }o zero or more
-    (
-        "<g><circle cx=\"-4\" cy=\"0\" r=\"4\" STYLE/><path d=\"M 4 0 L 12 -6 M 4 0 L 12 6\"",
-        "<g><circle cx=\"16\" cy=\"0\" r=\"4\" STYLE/><path d=\"M 0 -7 L 11 0 L 0 7\"",
-    ),
-];
-
-/// Redraws the ER relationship end symbols of `svg` (see [`ER_END_SYMBOLS`]).
-fn fix_er_end_symbols(svg: &str) -> String {
-    const GROUP: &str = "<g transform=\"translate(";
-    let mut out = String::with_capacity(svg.len());
-    let mut rest = svg;
-    // The first point of the edge path the following symbols belong to.
-    let mut edge_start: Option<(f32, f32)> = None;
-    loop {
-        let next_edge = rest.find("class=\"edgePath\"");
-        let next_group = rest.find(GROUP);
-        match (next_edge, next_group) {
-            (Some(edge), group) if group.is_none_or(|group| edge < group) => {
-                let after = &rest[edge..];
-                edge_start = after
-                    .find(" d=\"M ")
-                    .and_then(|at| parse_point(&after[at + 6..], ','));
-                out.push_str(&rest[..edge + 1]);
-                rest = &rest[edge + 1..];
-            }
-            (_, Some(group)) => {
-                out.push_str(&rest[..group]);
-                rest = &rest[group..];
-                let Some(fixed) = fix_er_end_symbol(rest, edge_start) else {
-                    out.push_str(GROUP);
-                    rest = &rest[GROUP.len()..];
-                    continue;
-                };
-                out.push_str(&fixed.0);
-                rest = &rest[fixed.1..];
-            }
-            (_, None) => {
-                out.push_str(rest);
-                return out;
-            }
-        }
-    }
-}
-
-/// The redrawn symbol group at the start of `svg` and the length of the
-/// original, or `None` when the group is no ER end symbol.
-fn fix_er_end_symbol(svg: &str, edge_start: Option<(f32, f32)>) -> Option<(String, usize)> {
-    let head_end = svg.find(")\">")?;
-    let head = &svg[..head_end];
-    let point = parse_point(head.strip_prefix("<g transform=\"translate(")?, ' ')?;
-    let angle = head
-        .split("rotate(")
-        .nth(1)
-        .and_then(|value| value.parse::<f32>().ok())?;
-    let body = &svg[head_end + 3..];
-    let (original, replacement) = ER_END_SYMBOLS.iter().find_map(|(original, replacement)| {
-        let (before, after) = original.split_once("STYLE").unwrap_or((original, ""));
-        // The circle's style attributes sit between the two parts.
-        if !body.starts_with(before) {
-            return None;
-        }
-        let style_len = if after.is_empty() {
-            0
-        } else {
-            body[before.len()..].find(after)?
-        };
-        let style = &body[before.len()..before.len() + style_len];
-        // The style stays within the circle element.
-        if style.contains('>') {
-            return None;
-        }
-        Some((
-            format!("{before}{style}{after}"),
-            replacement.replacen("STYLE", style, 1),
-        ))
-    })?;
-    // The symbol group ends with this element's own close plus the group's.
-    let close = body[original.len()..].find("</g>")? + "</g>".len();
-    let close = if original.starts_with("<g>") {
-        close + body[original.len() + close..].find("</g>")? + "</g>".len()
-    } else {
-        close
-    };
-    let tail = &body[original.len()..original.len() + close];
-    let at_start = edge_start
-        .is_some_and(|start| (start.0 - point.0).abs() < 0.02 && (start.1 - point.1).abs() < 0.02);
-    let angle = if at_start { angle } else { angle + 180.0 };
-    Some((
-        format!(
-            "<g transform=\"translate({:.2} {:.2}) rotate({angle:.2})\">{replacement}{tail}",
-            point.0, point.1
-        ),
-        head_end + 3 + original.len() + close,
-    ))
-}
-
-/// Parses `x<separator>y` at the start of `text`.
-fn parse_point(text: &str, separator: char) -> Option<(f32, f32)> {
-    let number = |text: &str| {
-        let end = text
-            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
-            .unwrap_or(text.len());
-        Some((text[..end].parse::<f32>().ok()?, end))
-    };
-    let (x, used) = number(text)?;
-    let text = text[used..].strip_prefix(separator)?;
-    let (y, _) = number(text)?;
-    Some((x, y))
-}
+const RENDER_REVISION: u32 = 6;
 
 /// Formats `color` as opaque `#rrggbb`, compositing it over `background`
 /// when it is translucent.
@@ -534,7 +400,7 @@ fn render_mermaid_raw(source: &str, palette: &MermaidPalette) -> anyhow::Result<
     if svg.contains("class=\"error-text\"") || svg.contains("Syntax error in text") {
         return Err(anyhow::anyhow!("Mermaid syntax error"));
     }
-    Ok(fix_er_end_symbols(&svg))
+    Ok(svg)
 }
 
 /// Stable cache key for Mermaid content rendered with the given palette.
@@ -1289,19 +1155,14 @@ mod tests {
     fn er_end_symbols_point_away_from_both_entities() {
         let source = "erDiagram\n    KUNDE ||--o{ BESTELLUNG : gibt\n    BESTELLUNG ||--|{ POSTEN : enthaelt\n    POSTEN }o--o| ARTIKEL : nennt";
         let svg = render_mermaid_raw(source, &dark_palette()).expect("ER renders");
-        // None of the renderer's own symbols is left, on any of the edges.
+        // Every symbol is drawn outward from its box, none behind it.
         assert!(!svg.contains("<path d=\"M 0 -6 L 0 6 M 5 -6 L 5 6\""));
         assert!(!svg.contains("cx=\"-4\""));
+        assert!(svg.contains("<path d=\"M 4 -6 L 4 6 M 9 -6 L 9 6\""));
         // Each of the three edges is drawn top to bottom (rotate 90); its far
         // end is turned round.
         assert_eq!(svg.matches("rotate(270.00)").count(), 3);
         assert_eq!(svg.matches("rotate(90.00)").count(), 3);
-    }
-
-    #[test]
-    fn er_symbol_fix_leaves_other_groups_alone() {
-        let svg = "<svg><path class=\"edgePath\" d=\"M 0,0 L 10,0\"/><g transform=\"translate(5 5) rotate(0)\"><text>x</text></g></svg>";
-        assert_eq!(fix_er_end_symbols(svg), svg);
     }
 
     #[test]
@@ -1343,6 +1204,37 @@ mod tests {
             next > loop_bottom,
             "next message at {next}, loop to {loop_bottom}"
         );
+    }
+
+    #[test]
+    fn sequence_frames_enclose_self_message_loops() {
+        let source = "sequenceDiagram\n    A->>B: hin\n    alt ja\n    B->>B: selbst\n    else nein\n    B->>A: zurück\n    end";
+        let graph = mermaid_rs_renderer::parse_mermaid(source)
+            .expect("parses")
+            .graph;
+        let layout = mermaid_rs_renderer::compute_layout(
+            &graph,
+            &mermaid_rs_renderer::Theme::modern(),
+            &mermaid_rs_renderer::LayoutConfig::default(),
+        );
+        let mermaid_rs_renderer::layout::DiagramData::Sequence(sequence) = &layout.diagram else {
+            panic!("a sequence diagram");
+        };
+        let frame = &sequence.frames[0];
+        let self_loop = &layout.edges[1].points;
+        let loop_right = self_loop.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+        let loop_bottom = self_loop.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        assert!(
+            frame.x + frame.width > loop_right,
+            "frame ends left of the loop"
+        );
+        // The else line runs below the loop, not through it.
+        assert!(
+            frame.dividers[0] > loop_bottom,
+            "{:?} vs {loop_bottom}",
+            frame.dividers
+        );
+        assert!(frame.y + frame.height > loop_bottom);
     }
 
     #[test]

@@ -428,6 +428,21 @@ pub(super) fn compute_sequence_layout(
                 continue;
             }
 
+            // Velin: a self-message's loop reaches right of its lane.
+            for edge in edges
+                .iter()
+                .skip(frame.start_idx)
+                .take(frame.end_idx.saturating_sub(frame.start_idx))
+                .filter(|edge| edge.from == edge.to)
+            {
+                let right = edge
+                    .points
+                    .iter()
+                    .map(|point| point.0)
+                    .fold(f32::MIN, f32::max);
+                max_center_x = max_center_x.max(right);
+            }
+
             let frame_pad_x = (theme.font_size * 0.7).max(11.0);
             let frame_x = min_center_x - frame_pad_x;
             let frame_width = (max_center_x - min_center_x) + frame_pad_x + theme.font_size * 1.05;
@@ -436,9 +451,19 @@ pub(super) fn compute_sequence_layout(
                 .get(frame.start_idx)
                 .copied()
                 .unwrap_or(message_cursor);
-            let last_y = message_ys
-                .get(frame.end_idx.saturating_sub(1))
-                .copied()
+            // Velin: the lowest point of the messages in a range, the loop
+            // of a self-message included (not just the last row's y).
+            let bottom_of = |range: std::ops::Range<usize>| {
+                range
+                    .filter_map(|idx| {
+                        let row = message_ys.get(idx).copied()?;
+                        let edge = edges.get(idx)?;
+                        Some(edge.points.iter().map(|point| point.1).fold(row, f32::max))
+                    })
+                    .fold(f32::NEG_INFINITY, f32::max)
+            };
+            let last_y = Some(bottom_of(frame.start_idx..frame.end_idx))
+                .filter(|y| y.is_finite())
                 .unwrap_or(first_y);
             let mut min_y = first_y;
             let mut max_y = last_y;
@@ -477,10 +502,8 @@ pub(super) fn compute_sequence_layout(
             let mut dividers = Vec::new();
             let divider_offset = theme.font_size * 0.9;
             for window in frame.sections.windows(2) {
-                let prev_end = window[0].end_idx;
-                let base_y = message_ys
-                    .get(prev_end.saturating_sub(1))
-                    .copied()
+                let base_y = Some(bottom_of(window[0].start_idx..window[0].end_idx))
+                    .filter(|y| y.is_finite())
                     .unwrap_or(first_y);
                 dividers.push(base_y + divider_offset);
             }
