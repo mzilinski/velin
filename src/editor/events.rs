@@ -1810,7 +1810,16 @@ impl Editor {
                 self.finalize_pending_undo_capture(cx);
                 cx.notify();
             }
-            BlockEvent::CalloutFoldToggled => cx.notify(),
+            BlockEvent::CalloutFoldToggled => {
+                // Folding over the caret moves it to the header; otherwise
+                // the next render unfolds the callout again for the caret.
+                if block.read(cx).callout_collapsed
+                    && self.active_block_is_inside(block.entity_id())
+                {
+                    self.focus_block(block.entity_id());
+                }
+                cx.notify();
+            }
             BlockEvent::RequestCalloutBreak => {
                 let Some((parent, insert_index)) =
                     self.callout_break_insertion_target(block.entity_id(), cx)

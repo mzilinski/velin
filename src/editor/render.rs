@@ -1608,7 +1608,7 @@ impl Editor {
     /// caret (moved there by the keyboard, a search hit or a link) stays in
     /// view.
     fn unfold_callouts_around_active_block(&mut self, cx: &mut Context<Self>) {
-        let Some(mut current) = self.active_entity_id else {
+        let Some(mut current) = self.active_entity_id_in_tree() else {
             return;
         };
         while let Some(parent) = self
@@ -1624,6 +1624,36 @@ impl Editor {
             }
             current = parent.entity_id();
         }
+    }
+}
+
+impl Editor {
+    /// The active block as a tree entity: a table cell resolves to its table.
+    pub(super) fn active_entity_id_in_tree(&self) -> Option<EntityId> {
+        let active = self.active_entity_id?;
+        Some(
+            self.table_cell_binding(active)
+                .map_or(active, |binding| binding.table_block.entity_id()),
+        )
+    }
+
+    /// Whether `ancestor` contains the active block (or the table holding
+    /// the active cell).
+    pub(super) fn active_block_is_inside(&self, ancestor: EntityId) -> bool {
+        let Some(mut current) = self.active_entity_id_in_tree() else {
+            return false;
+        };
+        while let Some(parent) = self
+            .document
+            .find_block_location(current)
+            .and_then(|location| location.parent)
+        {
+            if parent.entity_id() == ancestor {
+                return true;
+            }
+            current = parent.entity_id();
+        }
+        false
     }
 }
 

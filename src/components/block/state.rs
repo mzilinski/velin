@@ -189,6 +189,12 @@ impl CalloutVariant {
             Some('-') => (Some(CalloutFold::Collapsed), &after[1..]),
             _ => (None, after),
         };
+        // `[!note](url)`, `[!docs][ref]` or `[!v1]-beta` are links or plain
+        // text, not headers: the marker must end the line or be followed
+        // by whitespace.
+        if !(after.is_empty() || after.starts_with(char::is_whitespace)) {
+            return None;
+        }
         let title = after.trim_start().to_string();
         Some((variant, marker.to_string(), fold, title))
     }
@@ -1492,6 +1498,15 @@ mod callout_fold_tests {
         // Not a type: empty, or with spaces.
         assert_eq!(parse("[!] x"), None);
         assert_eq!(parse("[!two words]"), None);
+        // Links and plain text that merely start with `[!word]`.
+        assert_eq!(parse("[!note](https://example.com)"), None);
+        assert_eq!(parse("[!docs][ref]"), None);
+        assert_eq!(parse("[!v1]-beta"), None);
+        assert_eq!(parse("[!v1]+x"), None);
+        assert_eq!(
+            parse("[!note]\tTabbed"),
+            Some((CalloutVariant::Note, "note".into()))
+        );
         // Written back as written.
         assert_eq!(
             CalloutVariant::Question.header_markdown(Some("faq"), None, "Warum?"),
