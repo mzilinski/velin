@@ -464,7 +464,16 @@ async fn closing_window_keeps_untitled_drafts_without_prompting(cx: &mut TestApp
         !window_is_open(&handle, cx),
         "no dialog held the window open"
     );
-    assert_eq!(store.take_all(), vec!["scratch note".to_string()]);
+    let drafts = store.load_all();
+    assert_eq!(
+        drafts
+            .iter()
+            .map(|(_, markdown)| markdown.as_str())
+            .collect::<Vec<_>>(),
+        ["scratch note"]
+    );
+    // Loading does not consume: a crash after restoring loses nothing.
+    assert_eq!(store.load_all(), drafts);
     let _ = fs::remove_dir_all(store.dir());
 }
 
@@ -487,7 +496,7 @@ async fn explicit_tab_close_still_prompts_for_untitled_drafts(cx: &mut TestAppCo
         editor.on_discard_and_close(&ClickEvent::default(), window, cx)
     });
     assert_eq!(tab_state(&handle, cx), (1, 0));
-    assert!(store.take_all().is_empty());
+    assert!(store.load_all().is_empty());
     let _ = fs::remove_dir_all(store.dir());
 }
 
@@ -508,7 +517,7 @@ async fn dirty_file_tabs_prompt_before_drafts_are_kept(cx: &mut TestAppContext) 
     }));
     assert_eq!(tab_state(&handle, cx), (2, 1), "the file tab asks first");
     assert!(
-        store.take_all().is_empty(),
+        store.load_all().is_empty(),
         "drafts wait until the window really closes"
     );
 
@@ -516,7 +525,16 @@ async fn dirty_file_tabs_prompt_before_drafts_are_kept(cx: &mut TestAppContext) 
         editor.on_discard_and_close(&ClickEvent::default(), window, cx)
     });
     assert!(!window_is_open(&handle, cx));
-    assert_eq!(store.take_all(), vec!["scratch note".to_string()]);
+    let drafts = store.load_all();
+    assert_eq!(
+        drafts
+            .iter()
+            .map(|(_, markdown)| markdown.as_str())
+            .collect::<Vec<_>>(),
+        ["scratch note"]
+    );
+    // Loading does not consume: a crash after restoring loses nothing.
+    assert_eq!(store.load_all(), drafts);
 
     let _ = fs::remove_file(path);
     let _ = fs::remove_dir_all(store.dir());
@@ -546,7 +564,7 @@ async fn quit_prompts_before_any_window_keeps_drafts(cx: &mut TestAppContext) {
         cx,
         |editor, _window, _cx| { editor.show_unsaved_changes_dialog }
     ));
-    assert!(store.take_all().is_empty());
+    assert!(store.load_all().is_empty());
 
     let _ = fs::remove_file(path);
     let _ = fs::remove_dir_all(store.dir());
@@ -583,15 +601,24 @@ async fn restored_drafts_open_as_unsaved_untitled_tabs(cx: &mut TestAppContext) 
         assert_eq!(text.trim(), expected);
         assert!(dirty && untitled);
     }
-    assert!(store.take_all().is_empty(), "restoring consumes the drafts");
+    assert_eq!(
+        store.load_all().len(),
+        2,
+        "restored drafts stay on disk while their tabs are open"
+    );
 
     // Closing the window again keeps both drafts for the next launch.
     cx.update(|cx| crate::app_menu::dispatch_menu_action(&CloseWindow, cx));
     cx.run_until_parked();
     assert!(!window_is_open(&handle, cx));
+    // Under their old ids: replaced, not duplicated.
     assert_eq!(
-        store.take_all(),
-        vec!["first draft".to_string(), "second draft".to_string()]
+        store
+            .load_all()
+            .into_iter()
+            .map(|(_, markdown)| markdown.trim().to_string())
+            .collect::<Vec<_>>(),
+        ["first draft", "second draft"]
     );
     let _ = fs::remove_dir_all(store.dir());
 }
@@ -846,4 +873,27 @@ async fn reopen_closed_tab_restores_the_last_closed_file(cx: &mut TestAppContext
 
     let _ = fs::remove_file(&first);
     let _ = fs::remove_file(&second);
+}
+
+#[gpui::test]
+async fn restored_drafts_stay_on_disk_until_saved_or_discarded(cx: &mut TestAppContext) {
+    init_test_app(cx);
+    let store = install_temp_drafts(cx);
+    store.write("0001-alt", "gerettet").unwrap();
+    let handle = open_tab_window(cx, "");
+    let (id, markdown) = store.load_all().remove(0);
+    with_host(&handle, cx, move |host, window, cx| {
+        host.open_draft(id, markdown, window, cx)
+    });
+    // Still there while the tab is open.
+    assert_eq!(store.load_all().len(), 1);
+    let index = tab_state(&handle, cx).0 - 1;
+    with_host(&handle, cx, move |host, window, cx| {
+        host.request_close_tab(index, window, cx)
+    });
+    with_tab_editor(&handle, index, cx, |editor, window, cx| {
+        editor.on_discard_and_close(&ClickEvent::default(), window, cx)
+    });
+    assert!(store.load_all().is_empty());
+    let _ = fs::remove_dir_all(store.dir());
 }

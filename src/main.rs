@@ -19,6 +19,7 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::*;
 
 mod app_identity;
+mod atomic_write;
 mod app_menu;
 mod clipboard;
 mod components;

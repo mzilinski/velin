@@ -2,9 +2,10 @@
 //!
 //! When an editor window closes, every untitled tab with unsaved content is
 //! written to `<config>/drafts/<id>.md` instead of prompting, and the next
-//! launch reopens those drafts as unsaved tabs. Restoring consumes the files,
-//! so a second running instance does not reopen the same drafts; an open draft
-//! is written again (under the same id) the next time its window closes.
+//! launch reopens those drafts as unsaved tabs. A restored draft stays on
+//! disk under its id until its tab is saved or discarded, and is written again
+//! under the same id when its window closes: a crash (or a power cut) after
+//! the restore does not lose it.
 //!
 //! The store is only active when [`SessionDrafts::init`] installed it as a
 //! global, which `main` does; tests and other embedders keep the plain
@@ -70,7 +71,7 @@ impl SessionDrafts {
         std::fs::create_dir_all(&self.dir)
             .with_context(|| format!("failed to create '{}'", self.dir.display()))?;
         let path = self.draft_path(id);
-        std::fs::write(&path, markdown)
+        crate::atomic_write::write_atomic(&path, markdown)
             .with_context(|| format!("failed to write '{}'", path.display()))
     }
 
@@ -84,9 +85,11 @@ impl SessionDrafts {
         }
     }
 
-    /// Reads every stored draft in creation order and removes it from disk.
-    /// Unreadable drafts are left in place and reported.
-    pub(crate) fn take_all(&self) -> Vec<String> {
+    /// Reads every stored draft in creation order as `(id, markdown)`.
+    /// The files stay until [`Self::remove`] or the next [`Self::write`]
+    /// under the same id; empty drafts are deleted, unreadable ones left in
+    /// place and reported.
+    pub(crate) fn load_all(&self) -> Vec<(String, String)> {
         let entries = match std::fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
@@ -105,15 +108,15 @@ impl SessionDrafts {
 
         let mut drafts = Vec::with_capacity(paths.len());
         for path in paths {
+            let Some(id) = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+            else {
+                continue;
+            };
             match std::fs::read_to_string(&path) {
-                Ok(markdown) => {
-                    if let Err(err) = std::fs::remove_file(&path) {
-                        eprintln!("failed to remove draft '{}': {err}", path.display());
-                    }
-                    if !markdown.trim().is_empty() {
-                        drafts.push(markdown);
-                    }
-                }
+                Ok(markdown) if markdown.trim().is_empty() => self.remove(&id),
+                Ok(markdown) => drafts.push((id, markdown)),
                 Err(err) => eprintln!("failed to read draft '{}': {err}", path.display()),
             }
         }
@@ -138,15 +141,23 @@ mod tests {
         )
     }
 
+    fn texts(store: &SessionDrafts) -> Vec<String> {
+        store
+            .load_all()
+            .into_iter()
+            .map(|(_, markdown)| markdown)
+            .collect()
+    }
+
     #[test]
     fn missing_draft_directory_restores_nothing() {
         let store = temp_store();
-        assert!(store.take_all().is_empty());
+        assert!(store.load_all().is_empty());
         assert!(!store.dir().exists());
     }
 
     #[test]
-    fn drafts_restore_in_creation_order_and_are_consumed() {
+    fn drafts_restore_in_creation_order_and_stay_until_removed() {
         let store = temp_store();
         let first = SessionDrafts::new_draft_id();
         let second = SessionDrafts::new_draft_id();
@@ -156,14 +167,18 @@ mod tests {
         store.write(&first, "first draft").unwrap();
         store.write(&first, "first draft, edited").unwrap();
 
-        assert_eq!(
-            store.take_all(),
-            vec![
-                "first draft, edited".to_string(),
-                "second draft".to_string()
-            ]
-        );
-        assert!(store.take_all().is_empty(), "restored drafts are consumed");
+        assert_eq!(texts(&store), ["first draft, edited", "second draft"]);
+        let ids = store
+            .load_all()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [first.clone(), second.clone()]);
+        // Loading does not consume them; removing does.
+        assert_eq!(texts(&store).len(), 2);
+        store.remove(&first);
+        store.remove(&second);
+        assert!(store.load_all().is_empty());
 
         let _ = std::fs::remove_dir_all(store.dir());
     }
@@ -180,7 +195,7 @@ mod tests {
         store.remove(&removed);
         store.remove("never-written");
 
-        assert_eq!(store.take_all(), vec!["kept".to_string()]);
+        assert_eq!(texts(&store), ["kept"]);
 
         let _ = std::fs::remove_dir_all(store.dir());
     }

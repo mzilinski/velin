@@ -101,7 +101,7 @@ impl Editor {
     ) -> bool {
         let markdown = self.document_text_for_disk(cx);
         self.back_up_file_before_save(path);
-        match std::fs::write(path, markdown) {
+        match crate::atomic_write::write_atomic(path, markdown) {
             Ok(_) => {
                 self.apply_successful_save(path.to_path_buf(), cx);
                 window.set_window_edited(false);
@@ -175,7 +175,7 @@ impl Editor {
                 path.set_extension("md");
             }
 
-            if let Err(err) = std::fs::write(&path, &markdown) {
+            if let Err(err) = crate::atomic_write::write_atomic(&path, &markdown) {
                 if should_close_after_save {
                     let _ = weak_editor_for_write_error
                         .update(cx, |this, cx| this.abort_pending_close_after_save(cx));
