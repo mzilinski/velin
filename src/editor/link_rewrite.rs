@@ -18,6 +18,9 @@ pub(super) struct LinkRewrite {
     pub(super) path: PathBuf,
     pub(super) text: String,
     pub(super) links: usize,
+    /// The text the rewrite was planned from: if the file no longer holds
+    /// it when the user confirms, it changed meanwhile and is left alone.
+    pub(super) original: String,
 }
 
 /// `path` after `from` was renamed to `to`; None when the move did not touch it.
@@ -106,11 +109,17 @@ pub(super) fn plan_link_rewrites(
             continue;
         }
         let links = edits.len();
+        let original = text.clone();
         let mut text = text;
         for (range, replacement) in edits.into_iter().rev() {
             text.replace_range(range, &replacement);
         }
-        rewrites.push(LinkRewrite { path, text, links });
+        rewrites.push(LinkRewrite {
+            path,
+            text,
+            links,
+            original,
+        });
     }
     rewrites
 }
@@ -144,6 +153,10 @@ fn relative_path(base: &Path, target: &Path) -> String {
 /// before it gives up on the rest.
 const CLOUD_PATIENCE: Duration = Duration::from_secs(15);
 
+/// The longest the planner waits for the cloud in all, even while
+/// documents keep trickling in.
+const CLOUD_DEADLINE: Duration = Duration::from_secs(60);
+
 /// Reads the vault's documents and plans the rewrites (in the background).
 /// Documents the cloud keeps online only are requested and waited for while
 /// they keep arriving; reading one before it is here would block. Returns
@@ -154,8 +167,12 @@ fn plan_for_vault(root: &Path, from: &Path, to: &Path) -> (Vec<LinkRewrite>, usi
         .iter()
         .filter(|path| !super::cloud_files::is_local_or_request(path))
         .collect::<Vec<_>>();
-    let mut last_progress = Instant::now();
-    while !waiting.is_empty() && last_progress.elapsed() < CLOUD_PATIENCE {
+    let started = Instant::now();
+    let mut last_progress = started;
+    while !waiting.is_empty()
+        && last_progress.elapsed() < CLOUD_PATIENCE
+        && started.elapsed() < CLOUD_DEADLINE
+    {
         std::thread::sleep(Duration::from_millis(250));
         let before = waiting.len();
         waiting.retain(|path| super::cloud_files::is_online_only(path));
@@ -163,9 +180,16 @@ fn plan_for_vault(root: &Path, from: &Path, to: &Path) -> (Vec<LinkRewrite>, usi
             last_progress = Instant::now();
         }
     }
+    // Counted where they are skipped, so a note the cloud evicts again
+    // after the wait is reported too.
+    let mut unchecked = 0;
     let documents = files
         .iter()
-        .filter(|path| !super::cloud_files::is_online_only(path))
+        .filter(|path| {
+            let online_only = super::cloud_files::is_online_only(path);
+            unchecked += usize::from(online_only);
+            !online_only
+        })
         .filter_map(|path| {
             let bytes = std::fs::read(path).ok()?;
             Some((path.clone(), String::from_utf8(bytes).ok()?))
@@ -173,7 +197,7 @@ fn plan_for_vault(root: &Path, from: &Path, to: &Path) -> (Vec<LinkRewrite>, usi
         .collect::<Vec<_>>();
     (
         plan_link_rewrites(root, from, to, &files, documents),
-        waiting.len(),
+        unchecked,
     )
 }
 
@@ -214,11 +238,16 @@ impl Editor {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let plan = cx
-            .background_executor()
-            .spawn(async move { plan_for_vault(&root, &from, &to) });
+        // Its own thread: waiting for the cloud sleeps, and a sleeping
+        // GPUI worker would hold up other background work.
+        let (sender, plan) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(plan_for_vault(&root, &from, &to));
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let (rewrites, unchecked) = plan.await;
+            let Ok((rewrites, unchecked)) = plan.await else {
+                return;
+            };
             if rewrites.is_empty() && unchecked == 0 {
                 return;
             }
@@ -283,6 +312,7 @@ impl Editor {
     ) {
         let open = self.open_documents(cx);
         let mut skipped = Vec::new();
+        let mut changed = Vec::new();
         let mut failed = Vec::new();
         for rewrite in rewrites {
             let open_tab = open.iter().find(|(_, open_path, _)| {
@@ -292,6 +322,14 @@ impl Editor {
             });
             if open_tab.is_some_and(|(_, _, dirty)| *dirty) {
                 skipped.push(rewrite.path);
+                continue;
+            }
+            // Changed since the plan (the cloud delivered a newer version,
+            // another app edited it): writing would undo that change.
+            if std::fs::read_to_string(&rewrite.path).ok().as_deref()
+                != Some(rewrite.original.as_str())
+            {
+                changed.push(rewrite.path.display().to_string());
                 continue;
             }
             if let Err(err) = std::fs::write(&rewrite.path, &rewrite.text) {
@@ -313,7 +351,7 @@ impl Editor {
             super::link_index::forget_link_index(&root, cx);
         }
         self.workspace.links_checked = false;
-        if skipped.is_empty() && failed.is_empty() {
+        if skipped.is_empty() && changed.is_empty() && failed.is_empty() {
             cx.notify();
             return;
         }
@@ -327,6 +365,7 @@ impl Editor {
                     .map(|path| path.display().to_string())
                     .collect::<Vec<_>>(),
             ),
+            (&strings.link_rewrite_changed_meanwhile, changed),
             (&strings.workspace_replace_failed, failed),
         ] {
             if paths.is_empty() {
@@ -521,6 +560,8 @@ mod tests {
         assert_eq!(rewrites.len(), 1);
         assert_eq!(rewrites[0].text, "[[Anne]] and [A](people/Anne.md)");
         assert_eq!(rewrites[0].links, 2);
+        // What it was planned from, to notice a change before writing.
+        assert_eq!(rewrites[0].original, "[[Anna]] and [A](people/Anna.md)");
         let _ = std::fs::remove_dir_all(dir);
     }
 
