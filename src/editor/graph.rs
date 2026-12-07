@@ -65,6 +65,11 @@ impl GraphFilter {
             let word = word.to_lowercase();
             if let Some(tag) = word.strip_prefix("tag:") {
                 let tag = tag.trim_start_matches('#');
+                // Still being typed (`tag:` or `tag:#`): no filter yet,
+                // rather than a graph that empties for a moment.
+                if tag.is_empty() {
+                    return true;
+                }
                 tags.iter().any(|candidate| {
                     let candidate = candidate.trim_start_matches('#').to_lowercase();
                     candidate == tag || candidate.starts_with(&format!("{tag}/"))
@@ -804,14 +809,10 @@ impl Editor {
                     .child(strings.graph_title.clone()),
             )
             .child(
+                // The input draws its own frame.
                 div()
                     .ml(px(12.0))
                     .w(px(260.0))
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(d.menu_item_radius))
-                    .border(px(1.0))
-                    .border_color(c.dialog_border)
                     .child(graph.filter_input.clone()),
             )
             .child(div().flex_1())
@@ -1246,9 +1247,12 @@ impl Editor {
                     .children(labels),
             )
             .when(!groups.is_empty(), |canvas| {
-                // Legend of the colour groups, bottom left.
+                // Legend of the colour groups, bottom left. It takes the
+                // mouse, so a click or drag on it neither pans the graph
+                // nor hits a node behind it.
                 canvas.child(
                     div()
+                        .occlude()
                         .absolute()
                         .left(px(8.0))
                         .bottom(px(8.0))
@@ -1719,6 +1723,9 @@ mod tests {
         // A tag matches itself and the tags nested below it.
         assert_eq!(filtered("tag:#roestung", true), ["Bohnen", "Espresso"]);
         assert_eq!(filtered("tag:roestung/dunkel", true), ["Espresso"]);
+        // A tag still being typed filters nothing yet.
+        assert_eq!(filtered("tag:#", true), filtered("", true));
+        assert_eq!(filtered("tag:", true), filtered("", true));
         // All words must match.
         assert_eq!(filtered("path:kaffee bohnen", true), ["Bohnen"]);
         // Notes without links can be hidden.

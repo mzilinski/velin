@@ -127,7 +127,9 @@ impl CalloutVariant {
             Self::Todo => "○",
             Self::Success => "✓",
             Self::Question => "?",
-            Self::Danger => "⚡",
+            // Not ⚡ (U+26A1): it is shown as a colour emoji, not in the
+            // callout's accent colour.
+            Self::Danger => "↯",
             Self::Bug => "#",
             Self::Example => "•",
             Self::Quote => "❝",
