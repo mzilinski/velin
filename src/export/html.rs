@@ -1,6 +1,6 @@
 //! HTML document generation for Markdown export.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -53,7 +53,14 @@ pub(crate) fn render_html_with_base_dir_and_fonts(
     base_dir: Option<&Path>,
     fonts: &FontSettings,
 ) -> String {
-    render_html_document(markdown, theme, title, base_dir, &theme_css(theme, fonts))
+    render_html_document(
+        markdown,
+        theme,
+        title,
+        base_dir,
+        &theme_css(theme, fonts),
+        false,
+    )
 }
 
 /// Semantic HTML without any CSS, for pasting into other tools or styling
@@ -64,7 +71,8 @@ pub(crate) fn render_html_without_styles(
     title: &str,
     base_dir: Option<&Path>,
 ) -> String {
-    render_html_document(markdown, theme, title, base_dir, "").replace("<style>\n\n</style>\n", "")
+    render_html_document(markdown, theme, title, base_dir, "", false)
+        .replace("<style>\n\n</style>\n", "")
 }
 
 /// Builds print-layout HTML for Chromium using the supplied fonts and image base.
@@ -82,6 +90,8 @@ pub(crate) fn render_chromium_pdf_html_with_base_dir_and_fonts(
         title,
         base_dir,
         &chromium_pdf_theme_css(theme, fonts, options),
+        // Paper cannot be clicked: folded callouts print open.
+        true,
     )
 }
 
@@ -92,13 +102,14 @@ fn render_html_document(
     title: &str,
     base_dir: Option<&Path>,
     css: &str,
+    open_folds: bool,
 ) -> String {
     let document_lang = if contains_tibetan_text(markdown) || contains_tibetan_text(title) {
         "bo"
     } else {
         "en"
     };
-    let body = render_browser_html_body(markdown, theme, base_dir);
+    let body = render_browser_html_body(markdown, theme, base_dir, open_folds);
 
     format!(
         "<!doctype html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>\n{}\n</style>\n</head>\n<body>\n<main class=\"vlt-document\" id=\"write\">\n{}</main>\n</body>\n</html>\n",
@@ -117,13 +128,19 @@ fn markdown_options() -> Options {
     options.insert(Options::ENABLE_FOOTNOTES);
     options.insert(Options::ENABLE_TASKLISTS);
     options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_GFM);
+    // No `ENABLE_GFM`: it only knows the five GitHub alerts, without fold
+    // markers or titles. `rewrite_callouts` handles every callout instead.
     options.insert(Options::ENABLE_WIKILINKS);
     options
 }
 
 /// Rewrites editor-specific content before pulldown-cmark emits HTML.
-fn render_browser_html_body(markdown: &str, theme: &Theme, base_dir: Option<&Path>) -> String {
+fn render_browser_html_body(
+    markdown: &str,
+    theme: &Theme,
+    base_dir: Option<&Path>,
+    open_folds: bool,
+) -> String {
     let root = crate::components::markdown::image::typora_root_url(markdown, base_dir);
     let root = root.as_deref();
     // Front matter is document metadata, not content.
@@ -137,6 +154,7 @@ fn render_browser_html_body(markdown: &str, theme: &Theme, base_dir: Option<&Pat
         .map(|event| rewrite_local_image_event(event, base_dir, root))
         .map(rewrite_wiki_link_event);
     let events = TextMergeStream::new(parser).collect::<Vec<_>>();
+    let events = rewrite_callouts(events, &escaped_quote_headers(&rewritten), open_folds);
     let events = highlight_code_blocks(events);
     let (events, headings) = assign_heading_ids(events);
     let mut body = String::new();
@@ -145,6 +163,141 @@ fn render_browser_html_body(markdown: &str, theme: &Theme, base_dir: Option<&Pat
         insert_table_of_contents(events, &headings).into_iter(),
     );
     body
+}
+
+/// Indices (in document order) of block quotes whose first line looks like
+/// a callout header but is escaped (`> \\[!note]`), as the editor writes a
+/// plain quote starting with `[!word]`. After parsing, the backslash is gone.
+fn escaped_quote_headers(markdown: &str) -> HashSet<usize> {
+    let mut escaped = HashSet::new();
+    let mut quotes = 0usize;
+    let mut events = Parser::new_ext(markdown, markdown_options())
+        .into_offset_iter()
+        .peekable();
+    while let Some((event, _)) = events.next() {
+        if !matches!(event, Event::Start(Tag::BlockQuote(_))) {
+            continue;
+        }
+        let index = quotes;
+        quotes += 1;
+        if !matches!(events.peek(), Some((Event::Start(Tag::Paragraph), _))) {
+            continue;
+        }
+        events.next();
+        if let Some((Event::Text(_), range)) = events.peek()
+            && (markdown[..range.start].ends_with('\\')
+                || markdown[range.start..].starts_with('\\'))
+        {
+            escaped.insert(index);
+        }
+    }
+    escaped
+}
+
+/// Turns block quotes that start with a callout header (`[!type]`, with an
+/// optional `+`/`-` fold marker and title, recognized like the editor does)
+/// into `blockquote.markdown-alert-*` callouts, or `details` for foldable
+/// ones; `open_folds` opens every fold (print and PDF).
+fn rewrite_callouts<'a>(
+    events: Vec<Event<'a>>,
+    escaped: &HashSet<usize>,
+    open_folds: bool,
+) -> Vec<Event<'a>> {
+    use crate::components::{CalloutFold, CalloutVariant};
+
+    let mut output = Vec::with_capacity(events.len());
+    // Per open block quote: the closing tag replacing its end, if a callout.
+    let mut closers: Vec<Option<&'static str>> = Vec::new();
+    let mut quotes = 0usize;
+    let mut index = 0usize;
+    while index < events.len() {
+        match &events[index] {
+            Event::Start(Tag::BlockQuote(_)) => {
+                let quote = quotes;
+                quotes += 1;
+                let header = match (events.get(index + 1), events.get(index + 2)) {
+                    (Some(Event::Start(Tag::Paragraph)), Some(Event::Text(text)))
+                        if !escaped.contains(&quote) =>
+                    {
+                        CalloutVariant::parse_header_line(text)
+                    }
+                    _ => None,
+                };
+                let Some((variant, marker, fold, title)) = header else {
+                    closers.push(None);
+                    output.push(events[index].clone());
+                    index += 1;
+                    continue;
+                };
+                // The title: the header text after the marker and the inline
+                // events up to the end of the header line.
+                let mut title_events = vec![Event::Text(title.into())];
+                let mut cursor = index + 3;
+                while let Some(event) = events.get(cursor) {
+                    if matches!(
+                        event,
+                        Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph)
+                    ) {
+                        break;
+                    }
+                    title_events.push(match event {
+                        // Raw HTML in a title stays text.
+                        Event::Html(html) | Event::InlineHtml(html) => Event::Text(html.clone()),
+                        other => other.clone(),
+                    });
+                    cursor += 1;
+                }
+                let mut title_html = String::new();
+                html::push_html(&mut title_html, title_events.into_iter());
+                if title_html.trim().is_empty() {
+                    title_html = escape_html(&variant.display_label(Some(&marker)));
+                }
+                let family = variant.color_family().marker().to_ascii_lowercase();
+                let data_callout = escape_html(&marker.to_lowercase());
+                let classes = format!("markdown-alert markdown-alert-{family}");
+                let (open, closer) = match fold {
+                    Some(fold) => {
+                        let open = if open_folds || fold == CalloutFold::Open {
+                            " open"
+                        } else {
+                            ""
+                        };
+                        (
+                            format!(
+                                "<details class=\"{classes}\" data-callout=\"{data_callout}\"{open}>\n<summary class=\"markdown-alert-title\">{title_html}</summary>\n"
+                            ),
+                            "</details>\n",
+                        )
+                    }
+                    None => (
+                        format!(
+                            "<blockquote class=\"{classes}\" data-callout=\"{data_callout}\">\n<p class=\"markdown-alert-title\">{title_html}</p>\n"
+                        ),
+                        "</blockquote>\n",
+                    ),
+                };
+                output.push(Event::Html(open.into()));
+                closers.push(Some(closer));
+                // The rest of the first paragraph is the body's first one.
+                match events.get(cursor) {
+                    Some(Event::End(TagEnd::Paragraph)) => index = cursor + 1,
+                    Some(_) => {
+                        output.push(Event::Start(Tag::Paragraph));
+                        index = cursor + 1;
+                    }
+                    None => index = cursor,
+                }
+                continue;
+            }
+            Event::End(TagEnd::BlockQuote(_)) => match closers.pop().flatten() {
+                Some(closer) => output.push(Event::Html(closer.into())),
+                None => output.push(events[index].clone()),
+            },
+            event => output.push(event.clone()),
+        }
+        index += 1;
+    }
+    output
 }
 
 /// Replaces fenced code blocks in a supported language with markup whose
@@ -1190,20 +1343,29 @@ blockquote {{
   border-color: var(--vlt-quote-border);
   color: var(--vlt-quote-text);
 }}
-blockquote.markdown-alert-note,
-blockquote.markdown-alert-tip,
-blockquote.markdown-alert-important,
-blockquote.markdown-alert-warning,
-blockquote.markdown-alert-caution {{
+.markdown-alert {{
+  margin: 0 0 1rem;
   padding: 0.75rem 1rem;
   border-left: 4px solid;
   border-radius: {}px;
+  color: var(--vlt-quote-text);
 }}
-blockquote.markdown-alert-note {{ background-color: var(--vlt-callout-note-bg); border-color: var(--vlt-callout-note-border); }}
-blockquote.markdown-alert-tip {{ background-color: var(--vlt-callout-tip-bg); border-color: var(--vlt-callout-tip-border); }}
-blockquote.markdown-alert-important {{ background-color: var(--vlt-callout-important-bg); border-color: var(--vlt-callout-important-border); }}
-blockquote.markdown-alert-warning {{ background-color: var(--vlt-callout-warning-bg); border-color: var(--vlt-callout-warning-border); }}
-blockquote.markdown-alert-caution {{ background-color: var(--vlt-callout-caution-bg); border-color: var(--vlt-callout-caution-border); }}
+.markdown-alert > :last-child {{ margin-bottom: 0; }}
+.markdown-alert-title {{
+  margin: 0 0 0.5rem;
+  font-weight: 600;
+  color: var(--vlt-callout-accent);
+}}
+details.markdown-alert > summary {{ cursor: pointer; }}
+details.markdown-alert:not([open]) > summary {{ margin-bottom: 0; }}
+@media print {{
+  details.markdown-alert::details-content {{ content-visibility: visible; display: block; }}
+}}
+.markdown-alert-note {{ --vlt-callout-accent: var(--vlt-callout-note-border); background-color: var(--vlt-callout-note-bg); border-color: var(--vlt-callout-note-border); }}
+.markdown-alert-tip {{ --vlt-callout-accent: var(--vlt-callout-tip-border); background-color: var(--vlt-callout-tip-bg); border-color: var(--vlt-callout-tip-border); }}
+.markdown-alert-important {{ --vlt-callout-accent: var(--vlt-callout-important-border); background-color: var(--vlt-callout-important-bg); border-color: var(--vlt-callout-important-border); }}
+.markdown-alert-warning {{ --vlt-callout-accent: var(--vlt-callout-warning-border); background-color: var(--vlt-callout-warning-bg); border-color: var(--vlt-callout-warning-border); }}
+.markdown-alert-caution {{ --vlt-callout-accent: var(--vlt-callout-caution-border); background-color: var(--vlt-callout-caution-bg); border-color: var(--vlt-callout-caution-border); }}
 code {{
   background-color: var(--vlt-code-bg);
   color: var(--vlt-code-text);
@@ -1400,6 +1562,7 @@ fn chromium_pdf_theme_css(
 
   table,
   blockquote,
+  .markdown-alert,
   pre,
   .vlt-math,
   .vlt-mermaid {
@@ -1574,7 +1737,7 @@ mod tests {
         assert!(html.contains("background-color: var(--vlt-code-bg);"));
         assert!(html.contains("border: 1px solid;\n  border-color: var(--vlt-border);"));
         assert!(html.contains(
-            "blockquote.markdown-alert-note { background-color: var(--vlt-callout-note-bg); border-color: var(--vlt-callout-note-border); }"
+            ".markdown-alert-note { --vlt-callout-accent: var(--vlt-callout-note-border); background-color: var(--vlt-callout-note-bg); border-color: var(--vlt-callout-note-border); }"
         ));
         assert!(!html.contains("background: var("));
         assert!(!html.contains("border-left-color:"));
@@ -1624,6 +1787,65 @@ mod tests {
         assert!(html.contains("checked"));
         assert!(html.contains("<del>old</del>"));
         assert!(html.contains("footnote"));
+    }
+
+    #[test]
+    fn exports_obsidian_callouts_with_types_titles_and_folds() {
+        let markdown = "> [!tip]- Eingeklappt\n> Versteckt.\n\n> [!faq] Warum *so*?\n> Weil.\n\n> [!rezept]\n> Mehl.\n\n> [!NOTE]\n> GitHub.\n\n> [!info]+\n> Offen.\n";
+        let html = render_html(markdown, &Theme::default_theme(), "Doc");
+
+        assert!(html.contains("<details class=\"markdown-alert markdown-alert-tip\" data-callout=\"tip\">\n<summary class=\"markdown-alert-title\">Eingeklappt</summary>"), "{html}");
+        assert!(html.contains("<p>Versteckt.</p>\n</details>"), "{html}");
+        // `faq` is a question, coloured like a warning; the title keeps its markup.
+        assert!(html.contains("<blockquote class=\"markdown-alert markdown-alert-warning\" data-callout=\"faq\">\n<p class=\"markdown-alert-title\">Warum <em>so</em>?</p>"), "{html}");
+        assert!(html.contains("<p>Weil.</p>"));
+        // Unknown types are notes labelled with their name.
+        assert!(
+            html.contains("data-callout=\"rezept\">\n<p class=\"markdown-alert-title\">Rezept</p>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-callout=\"note\">\n<p class=\"markdown-alert-title\">Note</p>"),
+            "{html}"
+        );
+        assert!(html.contains("data-callout=\"info\" open>"), "{html}");
+        // No raw marker survives.
+        assert!(!html.contains("[!"), "{html}");
+    }
+
+    #[test]
+    fn exported_callouts_keep_nesting_and_plain_quotes() {
+        let markdown = "> [!note] Außen\n> Text\n>\n> > [!warning] Innen\n> > Vorsicht\n>\n> Nachher\n\n> \\[!note] kein Callout\n\n> [!note](https://example.com)\n\n> Zitat\n";
+        let html = render_html(markdown, &Theme::default_theme(), "Doc");
+        let outer = html.find("data-callout=\"note\"").expect("outer");
+        let inner = html.find("data-callout=\"warning\"").expect("inner");
+        let after = html.find("<p>Nachher</p>").expect("after");
+        assert!(outer < inner && inner < after);
+        assert_eq!(
+            html.matches("<blockquote class=\"markdown-alert").count(),
+            2,
+            "{html}"
+        );
+        // Escaped headers, links and plain quotes stay block quotes.
+        assert!(
+            html.contains("<blockquote>\n<p>[!note] kein Callout</p>"),
+            "{html}"
+        );
+        assert!(html.contains("<a href=\"https://example.com\">"), "{html}");
+        assert!(html.contains("<blockquote>\n<p>Zitat</p>"), "{html}");
+    }
+
+    #[test]
+    fn pdf_export_prints_folded_callouts_open() {
+        let html = super::render_chromium_pdf_html_with_base_dir_and_fonts(
+            "> [!tip]- Zu\n> Inhalt\n",
+            &Theme::default_theme(),
+            "Doc",
+            None,
+            &super::default_font_settings(),
+            &crate::export::PdfExportOptions::default(),
+        );
+        assert!(html.contains("data-callout=\"tip\" open>"), "{html}");
     }
 
     #[test]
