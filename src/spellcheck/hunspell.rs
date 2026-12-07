@@ -129,6 +129,42 @@ fn read_personal_words(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Parsed dictionaries with the personal words added: the slow part of
+/// setting up Hunspell (a large `.dic` takes a while), made off the UI
+/// thread and handed to [`HunspellBackend::from_loaded`].
+pub(super) struct LoadedDictionaries {
+    dictionaries: Vec<Dictionary>,
+    personal_path: PathBuf,
+}
+
+/// Loads every installed dictionary among `tags`; `None` when none is.
+pub(super) fn load(tags: &[String]) -> Option<LoadedDictionaries> {
+    let dir = dictionary_dir()?;
+    let mut dictionaries = tags
+        .iter()
+        .filter_map(|tag| {
+            let (aff, dic) = dictionary_paths(&dir, tag);
+            let aff = std::fs::read_to_string(aff).ok()?;
+            let dic = std::fs::read_to_string(dic).ok()?;
+            Dictionary::new(&aff, &dic)
+                .map_err(|err| eprintln!("failed to load {tag} dictionary: {err}"))
+                .ok()
+        })
+        .collect::<Vec<_>>();
+    if dictionaries.is_empty() {
+        return None;
+    }
+    for word in read_personal_words(&dir) {
+        for dictionary in &mut dictionaries {
+            let _ = dictionary.add(&word);
+        }
+    }
+    Some(LoadedDictionaries {
+        dictionaries,
+        personal_path: dir.join(PERSONAL_DICTIONARY_FILE),
+    })
+}
+
 pub(super) struct HunspellBackend {
     dictionaries: RefCell<Vec<Dictionary>>,
     ignored: RefCell<HashSet<String>>,
@@ -136,33 +172,13 @@ pub(super) struct HunspellBackend {
 }
 
 impl HunspellBackend {
-    /// Loads every installed dictionary among `tags`; `None` when none is.
-    pub(super) fn new(tags: &[String]) -> Option<Self> {
-        let dir = dictionary_dir()?;
-        let mut dictionaries = tags
-            .iter()
-            .filter_map(|tag| {
-                let (aff, dic) = dictionary_paths(&dir, tag);
-                let aff = std::fs::read_to_string(aff).ok()?;
-                let dic = std::fs::read_to_string(dic).ok()?;
-                Dictionary::new(&aff, &dic)
-                    .map_err(|err| eprintln!("failed to load {tag} dictionary: {err}"))
-                    .ok()
-            })
-            .collect::<Vec<_>>();
-        if dictionaries.is_empty() {
-            return None;
-        }
-        for word in read_personal_words(&dir) {
-            for dictionary in &mut dictionaries {
-                let _ = dictionary.add(&word);
-            }
-        }
-        Some(Self {
-            dictionaries: RefCell::new(dictionaries),
+    /// Wraps dictionaries loaded (in the background) by [`load`].
+    pub(super) fn from_loaded(loaded: LoadedDictionaries) -> Self {
+        Self {
+            dictionaries: RefCell::new(loaded.dictionaries),
             ignored: RefCell::new(HashSet::new()),
-            personal_path: Some(dir.join(PERSONAL_DICTIONARY_FILE)),
-        })
+            personal_path: Some(loaded.personal_path),
+        }
     }
 
     #[cfg(test)]
@@ -291,7 +307,9 @@ mod network_tests {
         download("de-DE").expect("download de-DE");
         download("en-US").expect("download en-US");
         let started = std::time::Instant::now();
-        let backend = HunspellBackend::new(&["de-DE".into(), "en-US".into()]).expect("load");
+        let backend = HunspellBackend::from_loaded(
+            super::load(&["de-DE".into(), "en-US".into()]).expect("load"),
+        );
         eprintln!("loaded in {:?}", started.elapsed());
 
         let text = "Die Rechtschreibprüfung funktioniert mit Umlauten, Straßenbahnhaltestellen \
