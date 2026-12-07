@@ -35,16 +35,22 @@ pub(crate) struct LatexSvgRender {
 
 impl LatexSvgRender {
     /// Width and height of the formula in pixels, from the SVG's viewBox.
+    /// `None` unless both are finite and positive (a broken viewBox must
+    /// not size an element at NaN or zero).
     pub(crate) fn size(&self) -> Option<(f32, f32)> {
         let start = self.svg.find("viewBox=\"")? + "viewBox=\"".len();
         let end = start + self.svg[start..].find('"')?;
+        // Numbers are separated by whitespace and/or commas.
         let mut numbers = self.svg[start..end]
-            .split_whitespace()
+            .split(|ch: char| ch.is_whitespace() || ch == ',')
+            .filter(|value| !value.is_empty())
             .map(|value| value.parse::<f32>().ok());
         // Skip min-x and min-y.
         numbers.next()??;
         numbers.next()??;
-        Some((numbers.next()??, numbers.next()??))
+        let (width, height) = (numbers.next()??, numbers.next()??);
+        (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
+            .then_some((width, height))
     }
 }
 
@@ -119,16 +125,44 @@ fn render_latex_svg_to_cache(
     font_size: f32,
     mode: MathMode,
 ) -> anyhow::Result<LatexSvgRender> {
-    let svg = render_latex_to_svg(latex, text_color, font_size, mode)?;
     let key = latex_cache_key(latex, text_color, font_size, mode);
-    let path = latex_cache_dir()?.join(format!("{key}.svg"));
-    if path.exists() {
-        mark_svg_cache_hit(&path);
-    } else {
-        fs::write(&path, &svg)
-            .with_context(|| format!("failed to write LaTeX SVG cache '{}'", path.display()))?;
+    // In memory first (the editor asks again on every frame), then the
+    // disk cache; only a formula found in neither is typeset.
+    static RENDERED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, LatexSvgRender>>,
+    > = std::sync::OnceLock::new();
+    let rendered = RENDERED.get_or_init(Default::default);
+    // The disk file may have been pruned since; then it is written again.
+    if let Some(hit) = rendered
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&key).cloned())
+        .filter(|hit| hit.path.exists())
+    {
+        return Ok(hit);
     }
-    Ok(LatexSvgRender { path, svg })
+    let path = latex_cache_dir()?.join(format!("{key}.svg"));
+    let svg = match fs::read_to_string(&path) {
+        Ok(svg) if !svg.is_empty() => {
+            mark_svg_cache_hit(&path);
+            svg
+        }
+        _ => {
+            let svg = render_latex_to_svg(latex, text_color, font_size, mode)?;
+            fs::write(&path, &svg)
+                .with_context(|| format!("failed to write LaTeX SVG cache '{}'", path.display()))?;
+            svg
+        }
+    };
+    let result = LatexSvgRender { path, svg };
+    if let Ok(mut map) = rendered.lock() {
+        // A bound on memory for documents with very many formulas.
+        if map.len() >= 2048 {
+            map.clear();
+        }
+        map.insert(key, result.clone());
+    }
+    Ok(result)
 }
 
 /// Render a LaTeX expression into self-contained SVG text.
@@ -267,6 +301,43 @@ mod tests {
             MathMode::Display,
         );
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn svg_size_needs_a_finite_positive_view_box() {
+        let size = |view_box: &str| {
+            LatexSvgRender {
+                path: PathBuf::new(),
+                svg: format!("<svg viewBox=\"{view_box}\"></svg>"),
+            }
+            .size()
+        };
+        assert_eq!(size("0 0 20 10"), Some((20.0, 10.0)));
+        assert_eq!(size("0,0,20,10"), Some((20.0, 10.0)));
+        assert_eq!(size("0, 0, 20, 10"), Some((20.0, 10.0)));
+        assert_eq!(size("0 0 0 10"), None);
+        assert_eq!(size("0 0 -5 10"), None);
+        assert_eq!(size("0 0 NaN 10"), None);
+        assert_eq!(size("0 0 inf 10"), None);
+        assert_eq!(size("0 0 20"), None);
+    }
+
+    #[test]
+    fn cached_formulas_are_not_typeset_again() {
+        let color = rgba(0x112233ff).into();
+        let latex = format!("x_{{{}}}", uuid::Uuid::new_v4().simple());
+        // A file already in the disk cache is used as it is, without
+        // typesetting: plant one and get exactly it back.
+        let key = latex_cache_key(&latex, color, 17.0, MathMode::Inline);
+        let path = latex_cache_dir().unwrap().join(format!("{key}.svg"));
+        let planted = "<svg viewBox=\"0 0 3 4\"></svg>";
+        fs::write(&path, planted).unwrap();
+        let first = render_inline_math_svg(&latex, color, 17.0).unwrap();
+        assert_eq!(first.svg, planted);
+        assert_eq!(first.size(), Some((3.0, 4.0)));
+        // From memory the second time.
+        assert_eq!(render_inline_math_svg(&latex, color, 17.0).unwrap(), first);
+        let _ = fs::remove_file(path);
     }
 
     #[test]

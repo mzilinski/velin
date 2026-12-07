@@ -1577,8 +1577,11 @@ pre code {{ padding: 0; background-color: transparent; }}
   max-width: 100%;
 }}
 .vlt-inline-math svg {{
-  max-height: 1.8em;
-  width: auto;
+  /* At its own size, as in the editor: tall formulas (sums, fractions)
+     squeezed to one line were unreadably small. Only a formula wider
+     than the column shrinks. */
+  max-width: 100%;
+  height: auto;
 }}
 .vlt-math-error {{
   white-space: pre-wrap;
