@@ -462,6 +462,57 @@ pub(crate) fn sanitize_html_for_export_with_image_src(
         .collect::<String>()
 }
 
+/// Sanitizes one inline HTML tag as pulldown-cmark reports it (`<span
+/// class="x">`, `</span>`, `<!-- … -->`) for export: allowed tags keep their
+/// attributes except unsafe ones and get only the supported CSS; comments
+/// are dropped; anything else, or a tag with an event handler or a script
+/// URL, becomes visible text.
+pub(crate) fn sanitize_html_tag_for_export(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(token) = parse_tag_token(trimmed, 0) else {
+        return escape_html(raw);
+    };
+    if token.source_range.end != trimmed.len() {
+        return escape_html(raw);
+    }
+    if token.kind == TagKind::CommentLike {
+        return if token.name == "#comment" {
+            String::new()
+        } else {
+            escape_html(raw)
+        };
+    }
+    if !(is_inline_tag(&token.name) || is_block_tag(&token.name)) {
+        return escape_html(raw);
+    }
+    if token.kind == TagKind::Close {
+        return format!("</{}>", token.name);
+    }
+    if has_dangerous_attrs(&token.attrs) {
+        return escape_html(raw);
+    }
+    let mut open = format!("<{}", token.name);
+    let mut style = None;
+    for attr in &token.attrs {
+        if attr.name == "style" {
+            style = attr.value.as_deref().map(parse_inline_style);
+            continue;
+        }
+        open.push(' ');
+        open.push_str(&attr.raw_source);
+    }
+    if let Some(css) = style.and_then(|style| style.to_css()) {
+        open.push_str(" style=\"");
+        open.push_str(&escape_html_attr(&css));
+        open.push('"');
+    }
+    if token.self_closing {
+        open.push_str(" /");
+    }
+    open.push('>');
+    open
+}
+
 /// Parses the safe visual subset of a semantic node's `style` attribute.
 pub(crate) fn style_for_node(node: &HtmlNode) -> HtmlInlineStyle {
     if node.kind == HtmlNodeKind::RawTextBlock {
@@ -993,23 +1044,101 @@ fn raw_region_end(raw: &str, token: &TagToken) -> Option<usize> {
         .or(Some(raw.len()))
 }
 
-/// Rejects `on*` attributes and literal JavaScript prefixes in selected URL attributes.
-/// Whitespace/NUL are ignored for prefix checks, but HTML entities are not decoded.
+/// Rejects `on*` attributes, `srcdoc`, and URL attributes whose scheme can
+/// run script: `javascript:`, `vbscript:`, and `data:` other than images in
+/// image sources. Entities are decoded and whitespace/control characters
+/// ignored first, as a browser would (`jav&#x61;script:`, `java\tscript:`).
 pub(crate) fn has_dangerous_attrs(attrs: &[HtmlAttr]) -> bool {
     attrs.iter().any(|attr| {
-        attr.name.starts_with("on")
-            || attr.value.as_deref().is_some_and(|value| {
-                let normalized = value
-                    .chars()
-                    .filter(|ch| !ch.is_whitespace() && *ch != '\0')
-                    .collect::<String>()
-                    .to_ascii_lowercase();
-                matches!(
-                    attr.name.as_str(),
-                    "href" | "src" | "action" | "formaction" | "xlink:href"
-                ) && normalized.starts_with("javascript:")
-            })
+        let name = attr.name.as_str();
+        if name.starts_with("on") || name == "srcdoc" {
+            return true;
+        }
+        let is_url = matches!(
+            name,
+            "href"
+                | "src"
+                | "srcset"
+                | "action"
+                | "formaction"
+                | "xlink:href"
+                | "poster"
+                | "background"
+                | "data"
+                | "cite"
+                | "longdesc"
+                | "usemap"
+        );
+        is_url
+            && attr
+                .value
+                .as_deref()
+                .is_some_and(|value| is_dangerous_url(value, matches!(name, "src" | "srcset")))
     })
+}
+
+/// Whether `url` uses a scheme that can run script once followed or loaded.
+/// `allow_data_images` admits `data:image/…`, which only ever renders a picture.
+pub(crate) fn is_dangerous_url(url: &str, allow_data_images: bool) -> bool {
+    let normalized = decode_html_entities(url)
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && !ch.is_control())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if normalized.starts_with("javascript:") || normalized.starts_with("vbscript:") {
+        return true;
+    }
+    normalized.starts_with("data:") && !(allow_data_images && normalized.starts_with("data:image/"))
+}
+
+/// Decodes numeric character references and the named ones that matter for
+/// URL schemes; other text is kept as written.
+fn decode_html_entities(value: &str) -> String {
+    let mut decoded = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(amp) = rest.find('&') {
+        decoded.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        let entity_end = rest[1..]
+            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '#'))
+            .map_or(rest.len(), |offset| offset + 1);
+        let entity = &rest[1..entity_end];
+        let character = if let Some(number) = entity.strip_prefix('#') {
+            let (digits, radix) = match number.strip_prefix(['x', 'X']) {
+                Some(hex) => (hex, 16),
+                None => (number, 10),
+            };
+            u32::from_str_radix(digits, radix)
+                .ok()
+                .and_then(char::from_u32)
+        } else {
+            match entity.to_ascii_lowercase().as_str() {
+                "colon" => Some(':'),
+                "tab" => Some('\t'),
+                "newline" => Some('\n'),
+                "amp" => Some('&'),
+                "sol" => Some('/'),
+                "lpar" => Some('('),
+                "rpar" => Some(')'),
+                _ => None,
+            }
+        };
+        match character {
+            Some(character) if !entity.is_empty() => {
+                decoded.push(character);
+                // A terminating `;` belongs to the entity; browsers also
+                // accept numeric references without one.
+                rest = &rest[entity_end..];
+                rest = rest.strip_prefix(';').unwrap_or(rest);
+            }
+            _ => {
+                decoded.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    decoded.push_str(rest);
+    decoded
 }
 
 /// Borrows the first matching attribute's value; callers supply a lowercase name.
@@ -1777,5 +1906,45 @@ mod tests {
             html.contains("&lt;script style=&quot;color:blue&quot;&gt;alert(1)&lt;/script&gt;")
         );
         assert!(!html.contains("<script"));
+    }
+
+    #[test]
+    fn script_urls_are_found_through_entities_and_whitespace() {
+        use super::{is_dangerous_url, sanitize_html_tag_for_export};
+        for url in [
+            "javascript:alert(1)",
+            " JaVaScRiPt:alert(1)",
+            "jav&#x61;script:alert(1)",
+            "jav&#97;script:alert(1)",
+            "javascript&colon;alert(1)",
+            "java&Tab;script:alert(1)",
+            "java\tscript:alert(1)",
+            "vbscript:msgbox(1)",
+            "data:text/html,<script>alert(1)</script>",
+        ] {
+            assert!(is_dangerous_url(url, false), "{url}");
+        }
+        assert!(is_dangerous_url("data:text/html,x", true));
+        assert!(!is_dangerous_url("data:image/png;base64,AAAA", true));
+        assert!(is_dangerous_url("data:image/png;base64,AAAA", false));
+        assert!(!is_dangerous_url("https://example.com/a&amp;b", false));
+        assert!(!is_dangerous_url("notes/java script.md", false));
+
+        assert_eq!(sanitize_html_tag_for_export("<em>"), "<em>");
+        assert_eq!(sanitize_html_tag_for_export("</EM>"), "</em>");
+        assert_eq!(sanitize_html_tag_for_export("<!-- x -->"), "");
+        assert_eq!(sanitize_html_tag_for_export("<script>"), "&lt;script&gt;");
+        assert_eq!(
+            sanitize_html_tag_for_export("<img src=x onerror=alert(1)>"),
+            "&lt;img src=x onerror=alert(1)&gt;"
+        );
+        assert_eq!(
+            sanitize_html_tag_for_export("<img/src=x/onerror=alert(1)>"),
+            "&lt;img/src=x/onerror=alert(1)&gt;"
+        );
+        assert_eq!(
+            sanitize_html_tag_for_export("<a href=\"https://x.y\" title=\"t\">"),
+            "<a href=\"https://x.y\" title=\"t\">"
+        );
     }
 }
