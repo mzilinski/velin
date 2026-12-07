@@ -267,7 +267,9 @@ fn read_searchable(path: &Path) -> Option<String> {
 fn snippet_around(line: &str, range: Range<usize>) -> (String, Range<usize>) {
     const CONTEXT_BEFORE: usize = 40;
     const MAX_LEN: usize = 160;
-    let start = line.len() - line.trim_start().len();
+    // A regex can match leading or trailing whitespace (`\s+`): the trim
+    // never cuts into the match.
+    let start = (line.len() - line.trim_start().len()).min(range.start);
     let end = line.trim_end().len().max(range.end);
     let mut cut_start = start;
     if range.start.saturating_sub(start) > CONTEXT_BEFORE {
@@ -1186,6 +1188,13 @@ mod tests {
         let (snippet, range) = snippet_around("   short needle  ", 9..15);
         assert_eq!(snippet, "short needle");
         assert_eq!(&snippet[range], "needle");
+        // Matches in the leading whitespace (`\s+`, `^\s+foo`).
+        let (snippet, range) = snippet_around("   foo  ", 0..3);
+        assert_eq!(&snippet[range], "   ");
+        let (snippet, range) = snippet_around("\t  foo bar", 0..6);
+        assert_eq!(&snippet[range], "\t  foo");
+        let (snippet, range) = snippet_around("foo   ", 3..6);
+        assert_eq!(&snippet[range], "   ");
     }
 
     #[test]
