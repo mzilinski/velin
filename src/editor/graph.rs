@@ -1057,7 +1057,7 @@ impl Editor {
                 this.zoom_graph(wheel_bounds.get(), event.position, factor, cx);
             }))
             .on_pinch(cx.listener(move |this, event: &PinchEvent, _, cx| {
-                this.zoom_graph(pinch_bounds.get(), event.position, 1.0 + event.delta, cx);
+                this.zoom_graph(pinch_bounds.get(), event.position, event.delta.exp(), cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1071,15 +1071,22 @@ impl Editor {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if let Some(graph) = this.graph.as_mut()
-                        && graph.pan.take().is_some_and(|(_, _, moved)| moved)
-                    {
-                        cx.notify();
-                    }
-                }),
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_graph_pan(cx)),
+            )
+            // Released outside the canvas: the pan ends all the same.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_graph_pan(cx)),
             )
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let Some(graph) = this.graph.as_mut() else {
+                    return;
+                };
+                // A release the canvas never saw (another window, or the
+                // pointer left the app): no button is down any more.
+                if graph.pan.is_some() && !event.dragging() {
+                    this.end_graph_pan(cx);
+                }
                 let Some(graph) = this.graph.as_mut() else {
                     return;
                 };
@@ -1169,6 +1176,15 @@ impl Editor {
 }
 
 impl Editor {
+    /// Ends a pan of the graph, redrawing if it moved the camera.
+    fn end_graph_pan(&mut self, cx: &mut Context<Self>) {
+        if let Some(graph) = self.graph.as_mut()
+            && graph.pan.take().is_some_and(|(_, _, moved)| moved)
+        {
+            cx.notify();
+        }
+    }
+
     /// Zooms the graph by `factor`, keeping the point under `position` in
     /// place.
     fn zoom_graph(
