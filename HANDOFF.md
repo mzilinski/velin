@@ -54,8 +54,8 @@ Velotype von manyougz“ im Über-Dialog). PRs nach upstream nur auf ausdrückli
 
 ## Code-Review Dezember 2026 (Mac, Stand 2026-12-07)
 
-Ein Code-Review ergab Punkte in den Stufen Kritisch/Hoch, Mittel und Niedrig. **Kritisch/Hoch und Mittel sind erledigt**, gemergt und
-gepusht: `main` = `integration` = 69a7c47, 1.160 Tests grün auf macOS. Die Fix-Branches sind lokal gelöscht.
+Ein Code-Review ergab Punkte in den Stufen Kritisch/Hoch, Mittel und Niedrig. **Alle sind erledigt** (außer dem Aufteilen der sehr
+großen Dateien), gemergt und gepusht: `main` = `integration` = 4e35e0d, 1.161 Tests grün auf macOS. Die Fix-Branches sind gelöscht.
 
 Erledigt (Auswahl):
 - **Sicherheit beim Export und beim Bild-Upload:**
@@ -102,35 +102,40 @@ Erledigt (Auswahl):
   (z. B. minisign oder die Code-Signatur von Windows und macOS). Daran hängen dann der fest hinterlegte Schlüssel und das Signieren in
   `build-release.yml`.
 
-### Offen: Niedrig-Punkte (nicht begonnen, plattformunabhängig)
+### Niedrig-Punkte (erledigt am 2026-12-07)
 
 - **UI:**
-  - Die rechten 84 px der macOS-Titelleiste sind weder ziehbar noch doppelklickbar (`src/window_chrome.rs`).
-  - Der Klapp-Pfeil titelloser Callouts springt beim Fokuswechsel.
-  - ⚡ (Danger) erscheint als buntes Emoji.
-  - Der Cursor blinkt auch in inaktiven Fenstern; in `block/render.rs` steht ein Block doppelt.
-  - Rohe ANSI-Escapes in einem macOS-Dialog (`app_menu.rs`).
-- **Graph:**
-  - `tag:` ohne Buchstaben leert den Graphen.
-  - Das Filterfeld hat einen doppelten Rahmen.
-  - Die Legende lässt Mausereignisse durch.
+  - Der rechte Rand der macOS-Titelleiste lässt sich ziehen und doppelklicken.
+  - Der Klapp-Pfeil von Callouts ohne Titel springt nicht mehr.
+  - Danger-Callouts zeigen ↯ statt ⚡ (das als buntes Emoji erschien).
+  - Der Cursor blinkt nicht in inaktiven Fenstern.
+  - Graph: Ein leeres `tag:` filtert nichts, das Filterfeld hat einen Rahmen, die Legende fängt die Maus ab.
+  - Im CLI-Dialog stehen keine ANSI-Zeichen mehr.
 - **Mermaid:**
-  - `ER_MIN_RANK_SPACING` kann bei LR zu eng sein.
-  - Mindmap: `section_line_colors` ist gleich `section_colors`.
-- **Assets und Umbenennung:**
-  - `velin.ico` hat 372 KB (unkomprimierte BMP-Frames).
-  - Das Banner-SVG hat keinen Serif-Fallback.
-  - Reste der Umbenennung: Kommentar in `editor/render.rs:28`, relative Pfade in `scripts/create_macos_app_dist.sh`.
+  - ER-Diagramme mit LR haben Platz für Beschriftung und Endsymbole.
+  - Die Mindmap-Linien sind kräftiger als die Flächenfarbe.
+- **Assets:**
+  - `velin.ico` von 372 auf 54 KB (128/256 px als PNG, pixelgleich).
+  - Das Banner hat Serifen-Fallbacks.
+  - Reste der Umbenennung behoben; `create_macos_app_dist.sh` läuft aus jedem Verzeichnis.
 - **CI und Build:**
-  - `ci.yml` ohne clippy, `fmt --check` und `--no-default-features`.
-  - `build-release.yml` zippt `Velin.app` vor dem Codesign.
-  - Doppelte Abhängigkeiten (raw-window-handle, unicode-segmentation).
-  - `let_underscore_future` und `if_same_then_else` sind global abgeschaltet.
-  - clippy-Fehler in `src/text_offsets.rs:116`.
-- **Architektur:** Elf sehr große Dateien (i18n, events, inline, document, preferences, block/render).
+  - clippy ist sauber, auch mit `-D warnings`.
+  - `let_underscore_future` und `if_same_then_else` sind wieder aktiv. Dialoge, deren Antwort niemand abwartet, sind ein ausdrückliches `drop(window.prompt(…))`.
+  - Der Build ohne Default-Features geht wieder.
+  - Die CI prüft clippy, `cargo fmt --check` und `cargo check --no-default-features`.
+  - Die App wird vor dem Updater-ZIP ad-hoc signiert.
+  - Doppelte Abhängigkeiten sind entfernt.
+- **Offen:** die elf sehr großen Dateien. Sie aufzuteilen ist ein eigenes Projekt.
+
+### Offen: auf Windows nachziehen (zusätzlich zu oben)
+
+5. **clippy auf Windows:** Der Schritt läuft dort mit `continue-on-error`, weil der Windows-Code nie durch clippy lief. Lokal
+   `cargo clippy --all-targets -- -D warnings` bereinigen und dann `continue-on-error` in `.github/workflows/ci.yml` entfernen.
+6. **Icon:** Prüfen, ob die `velin.ico` mit PNG-Frames über `resources/windows/velin.rc` korrekt in die Exe kommt (Explorer, Taskleiste).
 
 Hinweise:
-- **Formatieren:** Nie ein globales `cargo fmt`. Nur `rustfmt --edition 2024 <datei>` auf Dateien, die vorher keine Formatabweichungen hatten.
+- **Formatieren:** Seit 9848443 ist der Code rustfmt-sauber, und die CI prüft `cargo fmt --check`. Formatierung kommt in eigene Commits,
+  nie gemischt mit inhaltlichen Änderungen.
 - **Workflow seit dieser Runde:** Fix-Branch von `main`, mit `--no-ff` in `main` mergen, `integration` = `main` (`git push origin main main:integration`).
 
 ## Aktueller Stand
