@@ -159,6 +159,9 @@ pub struct Editor {
     /// Last frame's visible block IDs; changes prevent reading stale row bounds
     /// by index while retaining block-keyed height estimates.
     prev_visible_block_ids: Vec<EntityId>,
+    /// First block of each rendered row in the previous frame: folding a
+    /// callout regroups rows without changing the visible blocks.
+    prev_row_first_ids: Vec<EntityId>,
     /// Per-row footprint (height plus trailing gap), keyed by the row's first
     /// block. Scroll-invariant, unlike raw painted positions, so windowing from
     /// their running sum stays correct as the document scrolls. Filled as rows
@@ -575,6 +578,7 @@ impl Editor {
             scroll_handle: ScrollHandle::new(),
             last_scroll_viewport_size: None,
             prev_visible_block_ids: Vec::new(),
+            prev_row_first_ids: Vec::new(),
             row_stride_cache: HashMap::new(),
             row_stride_width: None,
             prev_mounted_run: None,

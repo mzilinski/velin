@@ -2043,6 +2043,14 @@ impl Render for Editor {
                 .map(|v| v.entity.entity_id())
                 .collect();
         }
+        // Folding or unfolding a callout keeps the visible blocks but groups
+        // them into other rows; last frame's bounds then belong to other
+        // row indices and must not be cached under these.
+        let rows_regrouped = row_first_ids != self.prev_row_first_ids;
+        if rows_regrouped {
+            self.prev_row_first_ids = row_first_ids.clone();
+        }
+        let structural_change = structural_change || rows_regrouped;
 
         // A footprint only holds for the column it was measured at. The first
         // frame has no scroll bounds yet, so the column collapses to its 1px
