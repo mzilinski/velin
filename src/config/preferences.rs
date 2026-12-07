@@ -1603,13 +1603,13 @@ impl PreferencesWindow {
                                     .preferences_file_associations_failed
                                     .replace("{error}", &format!("{error:#}"));
                                 if associate {
-                                    let _ = window.prompt(
+                                    drop(window.prompt(
                                         PromptLevel::Critical,
                                         &strings.preferences_file_associations,
                                         Some(&message),
                                         &[strings.info_dialog_ok.as_str()],
                                         cx,
-                                    );
+                                    ));
                                 }
                                 FileAssociationStatus::Failed(message)
                             }
@@ -1812,13 +1812,13 @@ impl PreferencesWindow {
                 let strings = cx.global::<I18nManager>().strings().clone();
                 let ok = strings.info_dialog_ok;
                 let buttons = [ok.as_str()];
-                let _ = window.prompt(
+                drop(window.prompt(
                     PromptLevel::Critical,
                     &strings.preferences_save_failed_title,
                     Some(&err.to_string()),
                     &buttons,
                     cx,
-                );
+                ));
                 return;
             }
         };

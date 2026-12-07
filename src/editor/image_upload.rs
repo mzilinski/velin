@@ -261,13 +261,13 @@ impl Editor {
         if let Some(window) = cx.active_window() {
             let _ = window.update(cx, |_view, window, cx| {
                 let buttons = [strings.info_dialog_ok.as_str()];
-                let _ = window.prompt(
+                drop(window.prompt(
                     PromptLevel::Critical,
                     &strings.image_upload_failed_title,
                     Some(&detail),
                     &buttons,
                     cx,
-                );
+                ));
             });
         }
     }

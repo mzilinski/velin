@@ -3029,6 +3029,8 @@ fn matches_sequence(tokens: &[CharToken], index: usize, sequence: &str) -> bool 
 }
 
 /// Return the length of syntax escaped by a backslash at `index`.
+// Cases that share a result are kept apart for readability.
+#[allow(clippy::if_same_then_else)]
 fn escaped_sequence_token_len(tokens: &[CharToken], index: usize) -> Option<usize> {
     let next_index = index + 1;
     if next_index >= tokens.len() {

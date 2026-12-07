@@ -291,7 +291,7 @@ impl UpdateManager {
 
 /// Requires saved documents in every editor before launching the installer.
 pub(crate) fn request_install(window: &mut Window, cx: &mut App) {
-    window.defer(cx, |window, cx| begin_install(window, cx));
+    window.defer(cx, begin_install);
 }
 
 fn begin_install(window: &mut Window, cx: &mut App) {
@@ -428,13 +428,13 @@ fn show_error(window: &mut Window, cx: &mut App, detail: &str) {
     let message = strings
         .update_failed_message_template
         .replace("{error}", detail);
-    let _ = window.prompt(
+    drop(window.prompt(
         PromptLevel::Critical,
         &strings.update_failed_title,
         Some(&message),
         &[strings.info_dialog_ok.as_str()],
         cx,
-    );
+    ));
 }
 
 fn show_up_to_date(window: &mut Window, cx: &mut App, version: &str) {
@@ -443,13 +443,13 @@ fn show_up_to_date(window: &mut Window, cx: &mut App, version: &str) {
         .update_up_to_date_message_template
         .replace("{current}", env!("CARGO_PKG_VERSION"))
         .replace("{latest}", version);
-    let _ = window.prompt(
+    drop(window.prompt(
         PromptLevel::Info,
         &strings.update_up_to_date_title,
         Some(&message),
         &[strings.info_dialog_ok.as_str()],
         cx,
-    );
+    ));
 }
 
 fn show_ready_prompt(window: &mut Window, cx: &mut App, version: &str) {

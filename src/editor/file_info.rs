@@ -157,13 +157,13 @@ impl Editor {
                     Err(err) => {
                         let strings = cx.global::<I18nManager>().strings().clone();
                         let buttons = [strings.info_dialog_ok.as_str()];
-                        let _ = window.prompt(
+                        drop(window.prompt(
                             PromptLevel::Critical,
                             &strings.move_failed_title,
                             Some(&err.to_string()),
                             &buttons,
                             cx,
-                        );
+                        ));
                     }
                 },
             );
@@ -219,7 +219,7 @@ impl Editor {
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| strings.menu_properties.clone());
         let buttons = [strings.info_dialog_ok.as_str()];
-        let _ = window.prompt(PromptLevel::Info, &title, Some(&detail), &buttons, cx);
+        drop(window.prompt(PromptLevel::Info, &title, Some(&detail), &buttons, cx));
     }
 }
 

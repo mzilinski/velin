@@ -2053,7 +2053,7 @@ mod tests {
     }
 
     fn remove_temp_image(path: &std::path::Path) {
-        let _ = path.parent().map(|parent| fs::remove_dir_all(parent));
+        let _ = path.parent().map(fs::remove_dir_all);
     }
 
     #[gpui::test]
@@ -2130,7 +2130,7 @@ mod tests {
         let images = (0..2)
             .map(|id| Image {
                 format: ImageFormat::Png,
-                bytes: vec![id as u8].into(),
+                bytes: vec![id as u8],
                 id,
             })
             .collect::<Vec<_>>();

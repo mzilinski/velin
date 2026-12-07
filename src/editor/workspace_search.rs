@@ -770,13 +770,13 @@ impl Editor {
             ));
         }
         let buttons = [strings.info_dialog_ok.as_str()];
-        let _ = window.prompt(
+        drop(window.prompt(
             PromptLevel::Info,
             &strings.workspace_replace_title,
             Some(&detail),
             &buttons,
             cx,
-        );
+        ));
         self.refresh_palette(cx);
     }
 

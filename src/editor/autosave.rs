@@ -173,13 +173,13 @@ impl Editor {
             Some(dir) => cx.open_with_system(&dir),
             None => {
                 let buttons = [strings.info_dialog_ok.as_str()];
-                let _ = window.prompt(
+                drop(window.prompt(
                     gpui::PromptLevel::Info,
                     &strings.menu_show_backups,
                     Some(&strings.backups_none),
                     &buttons,
                     cx,
-                );
+                ));
             }
         }
     }

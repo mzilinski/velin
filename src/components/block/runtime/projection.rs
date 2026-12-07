@@ -205,6 +205,8 @@ pub(crate) struct ExpandedInlineProjection {
 
 #[cfg(test)]
 /// Computes a simple expanded display offset for test fixtures.
+// Cases that share a result are kept apart for readability.
+#[allow(clippy::if_same_then_else)]
 pub(super) fn expanded_display_offset_for_clean(
     fragments: &[InlineFragment],
     clean: usize,
@@ -244,6 +246,8 @@ pub(super) fn expanded_display_offset_for_clean(
 
 #[cfg(test)]
 /// Computes a simple expanded caret offset inside code or script test spans.
+// Cases that share a result are kept apart for readability.
+#[allow(clippy::if_same_then_else)]
 pub(super) fn expanded_display_cursor_offset_for_clean(
     fragments: &[InlineFragment],
     clean: usize,

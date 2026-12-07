@@ -399,13 +399,13 @@ do shell script "rm -f " & quoted form of linkPath & linefeed & "ln -s " & quote
                 if let Some(window) = cx.active_window() {
                     let ok = strings.info_dialog_ok.clone();
                     let _ = window.update(cx, |_view, window, cx| {
-                        let _ = window.prompt(
+                        drop(window.prompt(
                             PromptLevel::Info,
-                            &title,
+                            title,
                             Some(&detail),
                             &[ok.as_str()],
                             cx,
-                        );
+                        ));
                     });
                 }
             } else {
@@ -455,13 +455,13 @@ do shell script "rm -f " & quoted form of linkPath with administrator privileges
                 if let Some(window) = cx.active_window() {
                     let ok = strings.info_dialog_ok.clone();
                     let _ = window.update(cx, |_view, window, cx| {
-                        let _ = window.prompt(
+                        drop(window.prompt(
                             PromptLevel::Info,
-                            &title,
+                            title,
                             Some(&detail),
                             &[ok.as_str()],
                             cx,
-                        );
+                        ));
                     });
                 }
             } else {
@@ -508,13 +508,13 @@ fn show_install_cli_error(cx: &mut App, detail: &str) {
     if let Some(window) = cx.active_window() {
         let ok = strings.info_dialog_ok.clone();
         let _ = window.update(cx, |_view, window, cx| {
-            let _ = window.prompt(
+            drop(window.prompt(
                 PromptLevel::Critical,
                 title,
                 Some(detail),
                 &[ok.as_str()],
                 cx,
-            );
+            ));
         });
     } else {
         eprintln!("{title}: {detail}");
@@ -532,7 +532,7 @@ fn show_window_prompt(window: Option<AnyWindowHandle>, title: &str, detail: &str
         let ok = cx.global::<I18nManager>().strings().info_dialog_ok.clone();
         let shown = window.update(cx, |_view, window, cx| {
             let buttons = [ok.as_str()];
-            let _ = window.prompt(PromptLevel::Critical, title, Some(detail), &buttons, cx);
+            drop(window.prompt(PromptLevel::Critical, title, Some(detail), &buttons, cx));
         });
         crate::perf_log::note(format!(
             "  Fehlermeldung {}: {title}",

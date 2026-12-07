@@ -459,6 +459,8 @@ impl BlockKind {
     }
 
     /// Returns the kind of a new sibling created by Enter on this kind.
+    // Cases that share a result are kept apart for readability.
+    #[allow(clippy::if_same_then_else)]
     pub fn newline_sibling_kind(&self) -> Self {
         if matches!(self, Self::TaskListItem { .. }) {
             Self::TaskListItem { checked: false }
@@ -478,6 +480,8 @@ impl BlockKind {
     /// Live-detects a Markdown prefix from user input and returns the
     /// corresponding [`BlockKind`] together with the character count of
     /// the prefix that should be stripped.
+    // Cases that share a result are kept apart for readability.
+    #[allow(clippy::if_same_then_else)]
     pub fn detect_markdown_shortcut(value: &str) -> Option<(Self, usize)> {
         if value.starts_with("###### ") {
             Some((Self::Heading { level: 6 }, 7))

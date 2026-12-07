@@ -212,6 +212,9 @@ fn main() {
             .cloned()
             .collect();
 
+        // Never waited for on purpose: this process exits right away and
+        // the detached one is adopted by launchd.
+        #[allow(clippy::zombie_processes)]
         Command::new(exe_path)
             .args(&non_detach_args[1..])
             .spawn()

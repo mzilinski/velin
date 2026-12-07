@@ -5,16 +5,18 @@ edition = "2024"
 repository = "https://github.com/mzilinski/velin"
 license = "Apache-2.0"
 
+[lints.rust]
+# objc 0.2's msg_send! asks for the old `feature = "cargo-clippy"`.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }
+
 [lints.clippy]
 # Allow stylistic patterns the project doesn't enforce. These mirror the
 # spirit of gpui-component's workspace lints — categorically silence
 # noise (range-loop indexing, identical-block flagging, helper-arg
 # counts, "future detached via let _") while keeping real correctness
 # lints active.
-if_same_then_else = "allow"
 needless_range_loop = "allow"
 too_many_arguments = "allow"
-let_underscore_future = "allow"
 manual_div_ceil = "allow"
 manual_checked_ops = "allow"
 manual_clamp = "allow"
@@ -115,6 +117,7 @@ similar = "2.7"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Com", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -125,11 +128,7 @@ objc = { version = "0.2", features = ["exception"] }
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.9", features = ["test-support"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support", "html_reports"] }
-unicode-segmentation = "1.13"
 
-[target.'cfg(target_os = "windows")'.dependencies]
-raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # Cargo auto-discovers each *.rs file in benches/ as its own bench binary.
 # Every Criterion bench needs `harness = false` so Cargo doesn't inject the

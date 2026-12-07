@@ -28,6 +28,8 @@
 //! `CharToken` is private to `inline.rs`; this bench uses a minimal
 //! `MockCharToken` (one `char` field — the only field both implementations
 //! touch). The pair is checked for output equality at bench startup.
+// The old and new versions are compared branch for branch, as written.
+#![allow(clippy::if_same_then_else)]
 
 use std::hint::black_box;
 
